@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electron", {
   isElectron: true,
   getDockState: () => ipcRenderer.invoke("get-dock-state"),
+  loadLocalData: () => ipcRenderer.invoke("load-local-data"),
+  saveLocalData: (data) => ipcRenderer.invoke("save-local-data", data),
+  getDataPath: () => ipcRenderer.invoke("get-data-path"),
   setExpanded: (expanded) => ipcRenderer.invoke("set-expanded", expanded),
   setDockSide: (side) => ipcRenderer.invoke("set-dock-side", side),
   setCollapseOnBlur: (enabled) => ipcRenderer.invoke("set-collapse-on-blur", enabled),

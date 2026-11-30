@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  CornerUpLeft,
+  History,
   Keyboard,
   LogOut,
   Plus,
@@ -63,6 +65,33 @@ const loadStoredMessages = () => {
   }
 };
 
+const loadStoredHistory = () => {
+  try {
+    const raw = localStorage.getItem("translay_history");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((h) => h && h.id && h.translatedText).slice(0, 500);
+  } catch {
+    return [];
+  }
+};
+
+const formatHistoryTime = (isoString) => {
+  if (!isoString) return "";
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch {
+    return "";
+  }
+};
+
 export default function App() {
   const isElectron = Boolean(window.electron?.isElectron);
 
@@ -108,14 +137,18 @@ export default function App() {
   });
   const [openAtStartup, setOpenAtStartup] = useState(false);
 
-  // --- Chat Feed & Input State ---
+  // --- Chat Feed, Local History & Input State ---
   const [messages, setMessages] = useState(loadStoredMessages);
+  const [history, setHistory] = useState(loadStoredHistory);
+  const [localDataPath, setLocalDataPath] = useState("");
   const [inputText, setInputText] = useState("");
   const [copiedId, setCopiedId] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
 
   // --- Modals & Dropdowns ---
   const [activeDropdown, setActiveDropdown] = useState(null); // "source" | "target" | null
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("general");
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -141,6 +174,8 @@ export default function App() {
   const dropdownRef = useRef(null);
   const menuSearchRef = useRef(null);
   const tabColumnRef = useRef(null);
+  const historySearchRef = useRef(null);
+  const hasHydratedLocalRef = useRef(!window.electron?.loadLocalData);
   const hideTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const reactTimerRef = useRef(null);
@@ -295,6 +330,22 @@ export default function App() {
               : m
           )
         );
+
+        if (translated) {
+          setHistory((prev) => [
+            {
+              id,
+              sourceText: trimmed,
+              translatedText: translated,
+              sourceLang: src,
+              detectedLang,
+              targetLang: tgt,
+              provider: activeProvider,
+              createdAt: new Date().toISOString()
+            },
+            ...prev.slice(0, 499)
+          ]);
+        }
       } catch (err) {
         setMessages((prev) =>
           prev.map((m) =>
@@ -370,6 +421,7 @@ export default function App() {
     clearHideTimer();
     triggerMascotReaction();
     setActiveDropdown(null);
+    setIsHistoryOpen(false);
     setIsSettingsOpen(false);
     setIsMenuOpen(false);
     setIsExpanded(false);
@@ -410,7 +462,13 @@ export default function App() {
   useEffect(() => {
     if (!window.electron?.setIgnoreMouseEvents) return undefined;
 
-    if (isSettingsOpen || isMenuOpen || activeDropdown || isDraggingTab) {
+    if (
+      isHistoryOpen ||
+      isSettingsOpen ||
+      isMenuOpen ||
+      activeDropdown ||
+      isDraggingTab
+    ) {
       clearHideTimer();
       syncMousePassThrough(false);
       return undefined;
@@ -490,6 +548,7 @@ export default function App() {
     };
   }, [
     isExpanded,
+    isHistoryOpen,
     isSettingsOpen,
     isMenuOpen,
     activeDropdown,
@@ -500,9 +559,67 @@ export default function App() {
     syncMousePassThrough
   ]);
 
-  // --- Electron Integration ---
+  // --- Electron Integration & Local Disk Hydration ---
   useEffect(() => {
     if (!window.electron) return undefined;
+
+    if (typeof window.electron.getDataPath === "function") {
+      window.electron.getDataPath().then((p) => {
+        if (p) setLocalDataPath(p);
+      });
+    }
+
+    if (typeof window.electron.loadLocalData === "function") {
+      window.electron
+        .loadLocalData()
+        .then((saved) => {
+          if (saved && typeof saved === "object") {
+            const s = saved.settings || {};
+            if (s.sourceLang) setSourceLang(s.sourceLang);
+            if (s.targetLang) setTargetLang(s.targetLang);
+            if (s.provider) setProvider(s.provider);
+            if (typeof s.geminiKey === "string") setGeminiKey(s.geminiKey);
+            if (typeof s.appsScriptUrl === "string")
+              setAppsScriptUrl(s.appsScriptUrl);
+            if (typeof s.autoCaptureClipboard === "boolean")
+              setAutoCaptureClipboard(s.autoCaptureClipboard);
+            if (typeof s.autoTranslateClipboard === "boolean")
+              setAutoTranslateClipboard(s.autoTranslateClipboard);
+            if (typeof s.collapseOnBlur === "boolean") {
+              setCollapseOnBlur(s.collapseOnBlur);
+              window.electron.setCollapseOnBlur(s.collapseOnBlur);
+            }
+            if (s.dockSide === "left" || s.dockSide === "right") {
+              setDockSide(s.dockSide);
+              setTempDockSide(s.dockSide);
+              window.electron.setDockSide(s.dockSide);
+            }
+            if (s.globalShortcut) {
+              setGlobalShortcut(s.globalShortcut);
+              window.electron.setGlobalShortcut(s.globalShortcut);
+            }
+            if (Array.isArray(saved.messages)) {
+              setMessages(
+                saved.messages
+                  .filter((m) => m && m.id && m.status !== "translating")
+                  .slice(-50)
+              );
+            }
+            if (Array.isArray(saved.history)) {
+              setHistory(
+                saved.history
+                  .filter((h) => h && h.id && h.translatedText)
+                  .slice(0, 500)
+              );
+            }
+          }
+        })
+        .finally(() => {
+          hasHydratedLocalRef.current = true;
+        });
+    } else {
+      hasHydratedLocalRef.current = true;
+    }
 
     window.electron.getDockState().then((state) => {
       if (!state) return;
@@ -549,6 +666,7 @@ export default function App() {
         clearHideTimer();
         setIsRevealed(false);
         setActiveDropdown(null);
+        setIsHistoryOpen(false);
         setIsSettingsOpen(false);
         setIsMenuOpen(false);
         return;
@@ -595,29 +713,70 @@ export default function App() {
     syncMousePassThrough
   ]);
 
-  // --- Persist Preferences & Chat ---
+  // --- Persist Everything Locally (Disk JSON in Electron + localStorage fallback) ---
   useEffect(() => {
-    localStorage.setItem("sourceLang", sourceLang);
-  }, [sourceLang]);
+    const cleanMessages = messages
+      .filter((m) => m.status !== "translating")
+      .slice(-50);
+    const cleanHistory = history.slice(0, 500);
 
-  useEffect(() => {
-    localStorage.setItem("targetLang", targetLang);
-  }, [targetLang]);
-
-  useEffect(() => {
-    localStorage.setItem("provider", provider);
-  }, [provider]);
-
-  useEffect(() => {
     try {
-      const toSave = messages
-        .filter((m) => m.status !== "translating")
-        .slice(-50);
-      localStorage.setItem("translay_messages", JSON.stringify(toSave));
+      localStorage.setItem("sourceLang", sourceLang);
+      localStorage.setItem("targetLang", targetLang);
+      localStorage.setItem("provider", provider);
+      localStorage.setItem("geminiKey", geminiKey);
+      localStorage.setItem("appsScriptUrl", appsScriptUrl);
+      localStorage.setItem("translay_globalShortcut", globalShortcut);
+      localStorage.setItem("translay_autoCapture", String(autoCaptureClipboard));
+      localStorage.setItem(
+        "translay_autoTranslateClipboard",
+        String(autoTranslateClipboard)
+      );
+      localStorage.setItem("translay_collapseOnBlur", String(collapseOnBlur));
+      localStorage.setItem("translay_messages", JSON.stringify(cleanMessages));
+      localStorage.setItem("translay_history", JSON.stringify(cleanHistory));
     } catch {
       // Ignore storage quota errors
     }
-  }, [messages]);
+
+    if (
+      hasHydratedLocalRef.current &&
+      window.electron &&
+      typeof window.electron.saveLocalData === "function"
+    ) {
+      window.electron.saveLocalData({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        settings: {
+          sourceLang,
+          targetLang,
+          provider,
+          geminiKey,
+          appsScriptUrl,
+          globalShortcut,
+          dockSide,
+          autoCaptureClipboard,
+          autoTranslateClipboard,
+          collapseOnBlur
+        },
+        messages: cleanMessages,
+        history: cleanHistory
+      });
+    }
+  }, [
+    sourceLang,
+    targetLang,
+    provider,
+    geminiKey,
+    appsScriptUrl,
+    globalShortcut,
+    dockSide,
+    autoCaptureClipboard,
+    autoTranslateClipboard,
+    collapseOnBlur,
+    messages,
+    history
+  ]);
 
   useEffect(() => {
     if (isExpanded && feedEndRef.current) {
@@ -844,6 +1003,50 @@ export default function App() {
     focusAndResizeInput();
   }, [focusAndResizeInput, showToast]);
 
+  const openHistoryModal = useCallback(() => {
+    setHistoryQuery("");
+    setIsSettingsOpen(false);
+    setIsMenuOpen(false);
+    setIsHistoryOpen(true);
+    requestAnimationFrame(() => {
+      historySearchRef.current?.focus();
+    });
+  }, []);
+
+  const deleteHistoryItem = useCallback((id) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const clearAllHistory = useCallback(() => {
+    setHistory([]);
+    localStorage.removeItem("translay_history");
+    showToast("History cleared");
+  }, [showToast]);
+
+  const reuseHistoryItem = useCallback(
+    (item) => {
+      if (!item) return;
+      if (item.sourceLang) setSourceLang(item.sourceLang);
+      if (item.targetLang) setTargetLang(item.targetLang);
+      setMessages((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          sourceText: item.sourceText,
+          translatedText: item.translatedText,
+          sourceLang: item.sourceLang || "auto",
+          detectedLang: item.detectedLang || item.sourceLang || "auto",
+          targetLang: item.targetLang || "ar",
+          status: "done",
+          error: ""
+        }
+      ]);
+      setIsHistoryOpen(false);
+      focusAndResizeInput();
+    },
+    [focusAndResizeInput]
+  );
+
   const copyMessage = useCallback(
     (msg) => {
       if (!msg?.translatedText) return;
@@ -896,6 +1099,10 @@ export default function App() {
 
       if (e.key === "Escape") {
         e.preventDefault();
+        if (isHistoryOpen) {
+          setIsHistoryOpen(false);
+          return;
+        }
         if (isSettingsOpen) {
           closeSettingsModal();
           return;
@@ -920,9 +1127,18 @@ export default function App() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyH") {
+        e.preventDefault();
+        if (isExpanded) {
+          if (isHistoryOpen) setIsHistoryOpen(false);
+          else openHistoryModal();
+        }
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
         e.preventDefault();
-        if (!isSettingsOpen && isExpanded) {
+        if (!isSettingsOpen && !isHistoryOpen && isExpanded) {
           setIsMenuOpen((prev) => !prev);
           setMenuQuery("");
           setMenuSelectedIndex(0);
@@ -946,8 +1162,10 @@ export default function App() {
     closeSettingsModal,
     collapseSidebar,
     isExpanded,
+    isHistoryOpen,
     isMenuOpen,
     isSettingsOpen,
+    openHistoryModal,
     openSettingsModal,
     recordingShortcut,
     toggleSidebar
@@ -1010,6 +1228,23 @@ export default function App() {
     .find((m) => m.status === "done" && m.translatedText);
 
   const menuItems = [
+    {
+      id: "history",
+      title: "Translation History",
+      icon: History,
+      shortcut: [
+        <span key="ch" className="key-cap">
+          Ctrl
+        </span>,
+        <span key="kh" className="key-cap">
+          H
+        </span>
+      ],
+      action: () => {
+        setIsMenuOpen(false);
+        openHistoryModal();
+      }
+    },
     {
       id: "swap",
       title: "Swap Languages",
@@ -1158,6 +1393,15 @@ export default function App() {
   const inputPlaceholder =
     sourceLang === "ar" ? "مراسلة TranSlay..." : "Translate with TranSlay...";
 
+  const normalizedHistoryQuery = historyQuery.trim().toLowerCase();
+  const filteredHistory = normalizedHistoryQuery
+    ? history.filter(
+        (item) =>
+          item.sourceText.toLowerCase().includes(normalizedHistoryQuery) ||
+          item.translatedText.toLowerCase().includes(normalizedHistoryQuery)
+      )
+    : history;
+
   return (
     <div className={shellClass}>
       <div className="dock-workspace">
@@ -1191,11 +1435,23 @@ export default function App() {
 
                 <button
                   type="button"
+                  className={`header-icon-btn ${isHistoryOpen ? "active" : ""}`}
+                  onClick={() =>
+                    isHistoryOpen ? setIsHistoryOpen(false) : openHistoryModal()
+                  }
+                  title="Translation History (Ctrl+H)"
+                  aria-label="Translation History"
+                >
+                  <History size={14} />
+                </button>
+
+                <button
+                  type="button"
                   className="header-icon-btn"
                   onClick={clearChat}
                   disabled={messages.length === 0}
-                  title="Clear chat"
-                  aria-label="Clear chat"
+                  title="Clear current chat"
+                  aria-label="Clear current chat"
                 >
                   <Trash2 size={14} />
                 </button>
@@ -1426,6 +1682,155 @@ export default function App() {
                 </button>
               </div>
             </footer>
+
+            {/* Translation History Drawer */}
+            {isHistoryOpen && (
+              <div
+                className="modal-overlay"
+                onClick={() => setIsHistoryOpen(false)}
+              >
+                <div
+                  className="modal-card history-card"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="modal-header">
+                    <h3>Translation History ({history.length})</h3>
+                    <div className="history-header-actions">
+                      <button
+                        type="button"
+                        className="history-clear-btn"
+                        onClick={clearAllHistory}
+                        disabled={history.length === 0}
+                        title="Clear all saved history"
+                      >
+                        Clear All
+                      </button>
+                      <button
+                        type="button"
+                        className="header-icon-btn"
+                        onClick={() => setIsHistoryOpen(false)}
+                        aria-label="Close history"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="history-search-wrap">
+                    <Search size={14} />
+                    <input
+                      ref={historySearchRef}
+                      dir="auto"
+                      placeholder="Search saved translations..."
+                      value={historyQuery}
+                      onChange={(e) => setHistoryQuery(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="history-list">
+                    {filteredHistory.length === 0 ? (
+                      <div className="history-empty">
+                        {history.length === 0
+                          ? "No translations saved yet. Every translation is saved locally on your device."
+                          : `No history entries match "${historyQuery}".`}
+                      </div>
+                    ) : (
+                      filteredHistory.map((item) => {
+                        const srcCode =
+                          item.detectedLang && item.detectedLang !== "auto"
+                            ? item.detectedLang
+                            : item.sourceLang;
+                        return (
+                          <div key={item.id} className="history-item">
+                            <div className="history-item-top">
+                              <span className="history-lang-tag">
+                                {srcCode} → {item.targetLang}
+                              </span>
+                              <span className="history-time">
+                                {formatHistoryTime(item.createdAt)}
+                              </span>
+                            </div>
+
+                            <div className="history-item-source" dir="auto">
+                              {item.sourceText}
+                            </div>
+
+                            <div className="history-item-target" dir="auto">
+                              {item.translatedText}
+                            </div>
+
+                            <div className="history-item-actions">
+                              <div className="output-action-buttons">
+                                <button
+                                  type="button"
+                                  className={`msg-action-btn ${
+                                    copiedId === item.id ? "copied" : ""
+                                  }`}
+                                  onClick={() => copyMessage(item)}
+                                  title="Copy translation"
+                                >
+                                  {copiedId === item.id ? (
+                                    <>
+                                      <Check size={12} />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy size={12} />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="msg-action-btn"
+                                  onClick={() =>
+                                    speakText(item.translatedText, item.targetLang)
+                                  }
+                                  title="Listen"
+                                >
+                                  <Volume2 size={12} />
+                                  <span>Listen</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="msg-action-btn"
+                                  onClick={() => reuseHistoryItem(item)}
+                                  title="Load into chat"
+                                >
+                                  <CornerUpLeft size={12} />
+                                  <span>Open</span>
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                className="msg-action-btn"
+                                onClick={() => deleteHistoryItem(item.id)}
+                                title="Delete entry"
+                                aria-label="Delete history entry"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="history-storage-note">
+                    <span>Saved locally</span>
+                    <span
+                      className="history-storage-path"
+                      title={localDataPath || "Browser localStorage"}
+                    >
+                      {localDataPath || "Local browser storage"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Settings Modal */}
             {isSettingsOpen && (

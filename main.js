@@ -27,6 +27,7 @@ const OVERLAY_WIDTH = 456;
 const OVERLAY_HEIGHT = 576;
 
 const configPath = path.join(app.getPath("userData"), "dock-state.json");
+const dataFilePath = path.join(app.getPath("userData"), "translay-data.json");
 let dockState = {
   dockSide: "right",
   overlayY: null
@@ -424,6 +425,36 @@ ipcMain.handle("get-dock-state", () => {
     dockSide: dockState.dockSide
   };
 });
+
+ipcMain.handle("load-local-data", () => {
+  try {
+    if (fs.existsSync(dataFilePath)) {
+      const raw = fs.readFileSync(dataFilePath, "utf8");
+      return JSON.parse(raw);
+    }
+  } catch (e) {
+    console.error("Failed to load local TranSlay data:", e);
+  }
+  return null;
+});
+
+ipcMain.handle("save-local-data", (_event, payload) => {
+  try {
+    const dir = path.dirname(dataFilePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${dataFilePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
+    fs.renameSync(tmpPath, dataFilePath);
+    return true;
+  } catch (e) {
+    console.error("Failed to save local TranSlay data:", e);
+    return false;
+  }
+});
+
+ipcMain.handle("get-data-path", () => dataFilePath);
 
 ipcMain.handle("set-expanded", (_event, nextExpanded) => {
   if (!win || win.isDestroyed()) return { isExpanded, dockSide: dockState.dockSide };
