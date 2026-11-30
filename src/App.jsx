@@ -1,107 +1,38 @@
-import React, { useState, useEffect, useRef } from "react";
-import { 
-  ArrowLeftRight, 
-  Volume2, 
-  Settings, 
-  X, 
-  Search, 
-  Check, 
-  Sparkles, 
-  Copy, 
-  CornerDownLeft, 
-  ChevronDown, 
-  Trash2,
-  AlertCircle,
+import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  ArrowLeftRight,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   Keyboard,
-  Sliders,
   LogOut,
-  Minus,
-  Square
+  Search,
+  Settings,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X
 } from "lucide-react";
-import { 
-  LANGUAGE_MAP, 
-  translateWithGoogle, 
-  translateWithAppsScript, 
+import {
+  LANGUAGE_MAP,
+  detectLanguage,
+  translateWithAppsScript,
   translateWithGemini,
-  detectLanguage
+  translateWithGoogleDetailed
 } from "./translationService";
 
-// Helper to compare shortcut strings with KeyDown Events
-const matchShortcut = (e, shortcutStr, heldModifiers) => {
-  if (!shortcutStr) return false;
-  
-  const parts = shortcutStr.split("+");
-  const targetCode = parts[parts.length - 1]; // e.g. "KeyM" or "Space"
-  
-  // Normalize comparisons
-  const normTarget = targetCode.toLowerCase();
-  const normCode = e.code.toLowerCase();
-  const normKey = e.key.toLowerCase();
-  
-  let isKeyMatch = false;
-  if (normCode === normTarget) {
-    isKeyMatch = true;
-  } else if (normCode === ("key" + normTarget)) {
-    isKeyMatch = true;
-  } else if (normCode === ("digit" + normTarget)) {
-    isKeyMatch = true;
-  } else if (normKey === normTarget || (normTarget === "space" && normKey === " ")) {
-    isKeyMatch = true;
-  }
-  
-  if (!isKeyMatch) return false;
+const BOT_IMAGE_SRC = "./translays-bot.png";
 
-  // Modifiers required by the shortcut string
-  const hasCtrl = parts.includes("Control") || parts.includes("ControlLeft") || parts.includes("ControlRight");
-  const hasShift = parts.includes("Shift") || parts.includes("ShiftLeft") || parts.includes("ShiftRight");
-  const hasAlt = parts.includes("Alt") || parts.includes("AltLeft") || parts.includes("AltRight");
-  const hasMeta = parts.includes("Super") || parts.includes("MetaLeft") || parts.includes("MetaRight") || parts.includes("Meta");
-
-  // Verify event modifier states
-  if (hasCtrl !== e.ctrlKey) return false;
-  if (hasShift !== e.shiftKey) return false;
-  if (hasAlt !== e.altKey) return false;
-  if (hasMeta !== e.metaKey) return false;
-
-  // If Left/Right specific modifiers are in the shortcut, verify they match held modifiers
-  if (heldModifiers) {
-    if (parts.includes("ControlLeft") && !heldModifiers.ControlLeft) return false;
-    if (parts.includes("ControlRight") && !heldModifiers.ControlRight) return false;
-    if (parts.includes("ShiftLeft") && !heldModifiers.ShiftLeft) return false;
-    if (parts.includes("ShiftRight") && !heldModifiers.ShiftRight) return false;
-    if (parts.includes("AltLeft") && !heldModifiers.AltLeft) return false;
-    if (parts.includes("AltRight") && !heldModifiers.AltRight) return false;
-    if (parts.includes("MetaLeft") && !heldModifiers.MetaLeft) return false;
-    if (parts.includes("MetaRight") && !heldModifiers.MetaRight) return false;
-  }
-
-  return true;
+const SHORT_LANG_LABELS = {
+  auto: "Auto",
+  en: "English",
+  ar: "Arabic"
 };
 
-// Helper to format shortcut strings into nice keycaps array
-const renderKeycaps = (shortcutStr) => {
-  if (!shortcutStr) return null;
-  return shortcutStr.split("+").map(part => {
-    let display = part;
-    if (display === "ControlLeft") display = "L-Ctrl";
-    if (display === "ControlRight") display = "R-Ctrl";
-    if (display === "AltLeft") display = "L-Alt";
-    if (display === "AltRight") display = "R-Alt";
-    if (display === "ShiftLeft") display = "L-Shift";
-    if (display === "ShiftRight") display = "R-Shift";
-    if (display === "MetaLeft") display = "L-Win";
-    if (display === "MetaRight") display = "R-Win";
-    if (display === "Control") display = "Ctrl";
-    if (display === "Shift") display = "Shift";
-    if (display === "Alt") display = "Alt";
-    if (display === "Super") display = "Win";
-    if (display.startsWith("Key")) display = display.substring(3);
-    if (display.startsWith("Digit")) display = display.substring(5);
-    return <span key={part} className="key-cap">{display}</span>;
-  });
-};
-
-// Helper to format shortcut display string inside readOnly inputs
 const formatShortcutDisplay = (shortcutStr) => {
   if (!shortcutStr) return "";
   return shortcutStr
@@ -121,102 +52,101 @@ const formatShortcutDisplay = (shortcutStr) => {
     .join(" + ");
 };
 
+const loadStoredMessages = () => {
+  try {
+    const raw = localStorage.getItem("translay_messages");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((m) => m && m.id && m.status !== "translating").slice(-50);
+  } catch {
+    return [];
+  }
+};
+
 export default function App() {
-  // --- State Variables ---
-  const [inputText, setInputText] = useState("");
-  const [translatedText, setTranslatedText] = useState("");
-  const [sourceLang, setSourceLang] = useState(() => localStorage.getItem("sourceLang") || "auto");
-  const [targetLang, setTargetLang] = useState(() => localStorage.getItem("targetLang") || "ar");
-  const [provider, setProvider] = useState(() => localStorage.getItem("provider") || "google");
-  
-  // Custom theme settings
-  const [theme, setTheme] = useState(() => localStorage.getItem("appTheme") || "dark");
-  const [opacity, setOpacity] = useState(() => {
-    const saved = localStorage.getItem("appOpacity");
-    return saved !== null ? parseFloat(saved) : 0.75;
-  });
-  
-  // API Keys / Settings
-  const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem("geminiKey") || "");
-  const [appsScriptUrl, setAppsScriptUrl] = useState(() => 
-    localStorage.getItem("appsScriptUrl") || ""
+  const isElectron = Boolean(window.electron?.isElectron);
+
+  // --- Dock & Mascot Tab States ---
+  const [isExpanded, setIsExpanded] = useState(true);
+  const [dockSide, setDockSide] = useState("right");
+  const [isPeeking, setIsPeeking] = useState(
+    () => localStorage.getItem("translay_isPeeking") === "true"
   );
-  
-  // Custom Shortcuts state
-  const [shortcuts, setShortcuts] = useState(() => {
-    const defaultShortcuts = {
-      globalToggle: "Control+Shift+Space",
-      copy: "Control+Enter",
-      swap: "Alt+S",
-      speakInput: "Alt+I",
-      speakTranslation: "Alt+O",
-      clear: "Escape"
-    };
-    const saved = localStorage.getItem("appShortcuts");
-    if (saved) {
-      try { 
-        const parsed = JSON.parse(saved);
-        const merged = { ...defaultShortcuts, ...parsed };
-        if (!merged.globalToggle) {
-          merged.globalToggle = defaultShortcuts.globalToggle;
-        }
-        return merged;
-      } catch (e) {}
-    }
-    return defaultShortcuts;
-  });
+  const [isDraggingTab, setIsDraggingTab] = useState(false);
+  const [isMascotReacting, setIsMascotReacting] = useState(false);
 
-  // Windows Startup state
-  const [openAtStartup, setOpenAtStartup] = useState(false);
+  // --- Translation Preferences ---
+  const [sourceLang, setSourceLang] = useState(
+    () => localStorage.getItem("sourceLang") || "auto"
+  );
+  const [targetLang, setTargetLang] = useState(
+    () => localStorage.getItem("targetLang") || "ar"
+  );
+  const [provider, setProvider] = useState(
+    () => localStorage.getItem("provider") || "google"
+  );
+  const [geminiKey, setGeminiKey] = useState(
+    () => localStorage.getItem("geminiKey") || ""
+  );
+  const [appsScriptUrl, setAppsScriptUrl] = useState(
+    () => localStorage.getItem("appsScriptUrl") || ""
+  );
 
-  // Hide on Blur state (default to true)
-  const [hideOnBlur, setHideOnBlurState] = useState(() => {
-    const saved = localStorage.getItem("hideOnBlur");
+  // --- Behavior & Shortcuts ---
+  const [globalShortcut, setGlobalShortcut] = useState(
+    () => localStorage.getItem("translay_globalShortcut") || "Alt+Space"
+  );
+  const [autoCaptureClipboard, setAutoCaptureClipboard] = useState(() => {
+    const saved = localStorage.getItem("translay_autoCapture");
     return saved !== null ? saved === "true" : true;
   });
-  const [tempHideOnBlur, setTempHideOnBlur] = useState(hideOnBlur);
-
-  // Footer visibility state (fixed, hover, hidden)
-  const [footerMode, setFooterMode] = useState(() => {
-    return localStorage.getItem("footerMode") || "hover";
+  const [autoTranslateClipboard, setAutoTranslateClipboard] = useState(() => {
+    const saved = localStorage.getItem("translay_autoTranslateClipboard");
+    return saved === "true";
   });
-  const [tempFooterMode, setTempFooterMode] = useState(footerMode);
-
-  // First-time welcome tip
-  const [showWelcomeTip, setShowWelcomeTip] = useState(() => {
-    return localStorage.getItem("hasSeenFooterIntro") !== "true";
+  const [collapseOnBlur, setCollapseOnBlur] = useState(() => {
+    const saved = localStorage.getItem("translay_collapseOnBlur");
+    return saved === "true";
   });
+  const [openAtStartup, setOpenAtStartup] = useState(false);
 
-  // Temp form states
-  const [tempGeminiKey, setTempGeminiKey] = useState(geminiKey);
-  const [tempAppsScriptUrl, setTempAppsScriptUrl] = useState(appsScriptUrl);
-  const [tempShortcuts, setTempShortcuts] = useState(shortcuts);
-  const [tempOpenAtStartup, setTempOpenAtStartup] = useState(openAtStartup);
-  const [tempTheme, setTempTheme] = useState(theme);
-  const [tempOpacity, setTempOpacity] = useState(opacity);
+  // --- Chat Feed & Input State ---
+  const [messages, setMessages] = useState(loadStoredMessages);
+  const [inputText, setInputText] = useState("");
+  const [copiedId, setCopiedId] = useState(null);
+  const [toastMessage, setToastMessage] = useState(null);
 
-  // Status & UI States
-  const [status, setStatus] = useState("idle"); // idle, translating, error
-  const [errorMessage, setErrorMessage] = useState("");
+  // --- Modals & Dropdowns ---
+  const [activeDropdown, setActiveDropdown] = useState(null); // "source" | "target" | null
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState("general"); // general, shortcuts
-  const [recordingAction, setRecordingAction] = useState(null); // 'globalToggle', 'copy', etc.
+  const [settingsTab, setSettingsTab] = useState("general");
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  
-  // Dropdowns
-  const [activeDropdown, setActiveDropdown] = useState(null); // 'source', 'target', or null
-  
-  // Action Menu State
   const [menuQuery, setMenuQuery] = useState("");
   const [menuSelectedIndex, setMenuSelectedIndex] = useState(0);
-  
-  // Toast
-  const [toastMessage, setToastMessage] = useState(null);
-  
-  // Refs
+
+  // --- Temp Settings Form State ---
+  const [tempProvider, setTempProvider] = useState(provider);
+  const [tempGeminiKey, setTempGeminiKey] = useState(geminiKey);
+  const [tempAppsScriptUrl, setTempAppsScriptUrl] = useState(appsScriptUrl);
+  const [tempDockSide, setTempDockSide] = useState(dockSide);
+  const [tempGlobalShortcut, setTempGlobalShortcut] = useState(globalShortcut);
+  const [tempAutoCapture, setTempAutoCapture] = useState(autoCaptureClipboard);
+  const [tempAutoTranslate, setTempAutoTranslate] = useState(autoTranslateClipboard);
+  const [tempCollapseOnBlur, setTempCollapseOnBlur] = useState(collapseOnBlur);
+  const [tempOpenAtStartup, setTempOpenAtStartup] = useState(openAtStartup);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [recordingText, setRecordingText] = useState("");
+
+  // --- Refs ---
   const inputRef = useRef(null);
-  const menuSearchRef = useRef(null);
+  const feedEndRef = useRef(null);
   const dropdownRef = useRef(null);
+  const menuSearchRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const reactTimerRef = useRef(null);
+  const lastIgnoreMouseRef = useRef(null);
+  const tabDragRef = useRef({ active: false, startY: 0, moved: false });
 
   const heldModifiersRef = useRef({
     ControlLeft: false,
@@ -229,89 +159,338 @@ export default function App() {
     MetaRight: false
   });
 
-  // --- Electron Startup Integration ---
+  const providerRef = useRef(provider);
+  const sourceLangRef = useRef(sourceLang);
+  const targetLangRef = useRef(targetLang);
+  const geminiKeyRef = useRef(geminiKey);
+  const appsScriptUrlRef = useRef(appsScriptUrl);
+  const autoCaptureRef = useRef(autoCaptureClipboard);
+  const autoTranslateRef = useRef(autoTranslateClipboard);
+  const isExpandedRef = useRef(isExpanded);
+
   useEffect(() => {
-    if (window.electron) {
-      // Get startup status from native system
-      window.electron.getStartupStatus().then(status => {
-        setOpenAtStartup(status);
-        setTempOpenAtStartup(status);
-      });
+    providerRef.current = provider;
+    sourceLangRef.current = sourceLang;
+    targetLangRef.current = targetLang;
+    geminiKeyRef.current = geminiKey;
+    appsScriptUrlRef.current = appsScriptUrl;
+    autoCaptureRef.current = autoCaptureClipboard;
+    autoTranslateRef.current = autoTranslateClipboard;
+    isExpandedRef.current = isExpanded;
+  }, [
+    provider,
+    sourceLang,
+    targetLang,
+    geminiKey,
+    appsScriptUrl,
+    autoCaptureClipboard,
+    autoTranslateClipboard,
+    isExpanded
+  ]);
 
-      // Set initial hide-on-blur state
-      window.electron.setHideOnBlur(hideOnBlur);
-
-      // Register initial global shortcut
-      window.electron.setGlobalShortcut(shortcuts.globalToggle).then(success => {
-        if (!success) {
-          showToast("Global shortcut registration failed! It might be in use.");
-        }
-      });
-
-      // Focus input when window shown
-      window.electron.onFocusInput(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.select();
-        }
-      });
-    }
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 2000);
   }, []);
 
-  // Apply theme-matching border color in Electron on load/change
-  useEffect(() => {
-    if (window.electron && typeof window.electron.setThemeBorder === "function") {
-      window.electron.setThemeBorder(theme);
-    }
-  }, [theme]);
+  const triggerMascotReaction = useCallback(() => {
+    setIsMascotReacting(true);
+    if (reactTimerRef.current) clearTimeout(reactTimerRef.current);
+    reactTimerRef.current = setTimeout(() => {
+      setIsMascotReacting(false);
+    }, 480);
+  }, []);
 
-  // --- Track Modifier Keys State (Differentiating Left/Right) ---
+  const syncMousePassThrough = useCallback((ignore) => {
+    if (!window.electron?.setIgnoreMouseEvents) return;
+    if (lastIgnoreMouseRef.current === ignore) return;
+    lastIgnoreMouseRef.current = ignore;
+    window.electron.setIgnoreMouseEvents(
+      ignore,
+      ignore ? { forward: true } : undefined
+    );
+  }, []);
+
+  const focusAndResizeInput = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+    });
+  }, []);
+
+  // --- Core Translation Submission ---
+  const submitTranslation = useCallback(
+    async (rawText, overrideSource, overrideTarget) => {
+      const trimmed = (rawText ?? "").trim();
+      if (!trimmed) return;
+
+      const src = overrideSource || sourceLangRef.current;
+      const tgt = overrideTarget || targetLangRef.current;
+      const activeProvider = providerRef.current;
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      setMessages((prev) => [
+        ...prev.slice(-49),
+        {
+          id,
+          sourceText: trimmed,
+          translatedText: "",
+          sourceLang: src,
+          detectedLang: null,
+          targetLang: tgt,
+          status: "translating",
+          error: ""
+        }
+      ]);
+
+      try {
+        let translated = "";
+        let detectedLang = src;
+
+        if (activeProvider === "google") {
+          const res = await translateWithGoogleDetailed(trimmed, src, tgt);
+          translated = res.text;
+          detectedLang = res.detectedLang || src;
+        } else if (activeProvider === "appsScript") {
+          translated = await translateWithAppsScript(
+            trimmed,
+            src,
+            tgt,
+            appsScriptUrlRef.current
+          );
+        } else if (activeProvider === "gemini") {
+          translated = await translateWithGemini(
+            trimmed,
+            src,
+            tgt,
+            geminiKeyRef.current
+          );
+        }
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  translatedText: translated,
+                  detectedLang,
+                  status: "done",
+                  error: ""
+                }
+              : m
+          )
+        );
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  status: "error",
+                  error: err?.message || "Translation failed."
+                }
+              : m
+          )
+        );
+      }
+    },
+    []
+  );
+
+  // --- Expand / Collapse Sidebar ---
+  const expandSidebar = useCallback(
+    async ({ clearInput = false } = {}) => {
+      triggerMascotReaction();
+      setIsPeeking(false);
+      localStorage.setItem("translay_isPeeking", "false");
+      setIsExpanded(true);
+      syncMousePassThrough(false);
+      if (clearInput) {
+        setInputText("");
+      }
+      if (window.electron) {
+        const state = await window.electron.setExpanded(true);
+        if (state?.dockSide) setDockSide(state.dockSide);
+      }
+      focusAndResizeInput();
+    },
+    [focusAndResizeInput, syncMousePassThrough, triggerMascotReaction]
+  );
+
+  const collapseSidebar = useCallback(async () => {
+    triggerMascotReaction();
+    setActiveDropdown(null);
+    setIsSettingsOpen(false);
+    setIsMenuOpen(false);
+    setIsExpanded(false);
+    if (window.electron) {
+      await window.electron.setExpanded(false);
+      syncMousePassThrough(true);
+    }
+  }, [syncMousePassThrough, triggerMascotReaction]);
+
+  const toggleSidebar = useCallback(() => {
+    if (isExpandedRef.current) {
+      collapseSidebar();
+    } else {
+      expandSidebar();
+    }
+  }, [collapseSidebar, expandSidebar]);
+
+  const togglePeekMode = useCallback(
+    (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (isExpandedRef.current) return;
+      setIsPeeking((prev) => {
+        const next = !prev;
+        localStorage.setItem("translay_isPeeking", String(next));
+        return next;
+      });
+    },
+    []
+  );
+
+  // --- Electron Click-Through Hit Testing When Collapsed ---
   useEffect(() => {
-    const updateModifierState = (e, isDown) => {
-      if ([
-        "ControlLeft", "ControlRight",
-        "ShiftLeft", "ShiftRight",
-        "AltLeft", "AltRight",
-        "MetaLeft", "MetaRight"
-      ].includes(e.code)) {
-        heldModifiersRef.current[e.code] = isDown;
+    if (!window.electron?.setIgnoreMouseEvents) return undefined;
+
+    if (isExpanded) {
+      syncMousePassThrough(false);
+      return undefined;
+    }
+
+    const handleMouseMove = (e) => {
+      if (tabDragRef.current.active) {
+        syncMousePassThrough(false);
+        return;
+      }
+      const hitInteractive =
+        e.target instanceof Element &&
+        Boolean(e.target.closest("[data-interactive='true']"));
+      syncMousePassThrough(!hitInteractive);
+    };
+
+    const handleMouseLeave = () => {
+      if (!tabDragRef.current.active) {
+        syncMousePassThrough(true);
       }
     };
 
-    const handleGlobalKeyDown = (e) => {
-      updateModifierState(e, true);
-    };
-
-    const handleGlobalKeyUp = (e) => {
-      updateModifierState(e, false);
-    };
-
-    const handleGlobalBlur = () => {
-      // Clear modifier states on window blur to avoid stuck modifiers
-      heldModifiersRef.current = {
-        ControlLeft: false,
-        ControlRight: false,
-        AltLeft: false,
-        AltRight: false,
-        ShiftLeft: false,
-        ShiftRight: false,
-        MetaLeft: false,
-        MetaRight: false
-      };
-    };
-
-    window.addEventListener("keydown", handleGlobalKeyDown, true);
-    window.addEventListener("keyup", handleGlobalKeyUp, true);
-    window.addEventListener("blur", handleGlobalBlur);
+    window.addEventListener("mousemove", handleMouseMove, { passive: true });
+    document.documentElement.addEventListener("mouseleave", handleMouseLeave);
 
     return () => {
-      window.removeEventListener("keydown", handleGlobalKeyDown, true);
-      window.removeEventListener("keyup", handleGlobalKeyUp, true);
-      window.removeEventListener("blur", handleGlobalBlur);
+      window.removeEventListener("mousemove", handleMouseMove);
+      document.documentElement.removeEventListener(
+        "mouseleave",
+        handleMouseLeave
+      );
     };
-  }, []);
+  }, [isExpanded, syncMousePassThrough]);
 
-  // --- Persist Lang, Provider, Theme & Opacity ---
+  // --- Electron Integration ---
+  useEffect(() => {
+    if (!window.electron) return undefined;
+
+    window.electron.getDockState().then((state) => {
+      if (!state) return;
+      setIsExpanded(Boolean(state.isExpanded));
+      syncMousePassThrough(!state.isExpanded);
+      if (state.dockSide) {
+        setDockSide(state.dockSide);
+        setTempDockSide(state.dockSide);
+      }
+    });
+
+    window.electron.getStartupStatus().then((status) => {
+      setOpenAtStartup(Boolean(status));
+      setTempOpenAtStartup(Boolean(status));
+    });
+
+    window.electron.setCollapseOnBlur(collapseOnBlur);
+
+    // Sync saved shortcut, falling back if OS blocks Alt+Space
+    const savedCustom = localStorage.getItem("translay_globalShortcut");
+    if (savedCustom) {
+      window.electron.setGlobalShortcut(savedCustom).then((ok) => {
+        if (!ok) {
+          window.electron.getGlobalShortcut().then((active) => {
+            if (active) setGlobalShortcut(active);
+          });
+        }
+      });
+    } else {
+      window.electron.getGlobalShortcut().then((active) => {
+        if (active) setGlobalShortcut(active);
+      });
+    }
+
+    const unsubDock = window.electron.onDockStateChange((payload) => {
+      if (!payload) return;
+      const nextExp = Boolean(payload.isExpanded);
+      setIsExpanded(nextExp);
+      syncMousePassThrough(!nextExp);
+
+      if (payload.dockSide) {
+        setDockSide(payload.dockSide);
+      }
+      if (!nextExp) {
+        setActiveDropdown(null);
+        setIsSettingsOpen(false);
+        setIsMenuOpen(false);
+        return;
+      }
+
+      setIsPeeking(false);
+      localStorage.setItem("translay_isPeeking", "false");
+
+      if (payload.fromHotkey && payload.capturedText && autoCaptureRef.current) {
+        if (autoTranslateRef.current) {
+          submitTranslation(payload.capturedText);
+        } else {
+          setInputText(payload.capturedText);
+          requestAnimationFrame(() => {
+            if (inputRef.current) {
+              inputRef.current.focus();
+              inputRef.current.select();
+              inputRef.current.style.height = "auto";
+              inputRef.current.style.height = `${Math.min(
+                inputRef.current.scrollHeight,
+                112
+              )}px`;
+            }
+          });
+        }
+      } else {
+        focusAndResizeInput();
+      }
+    });
+
+    const unsubFocus = window.electron.onFocusInput(() => {
+      focusAndResizeInput();
+    });
+
+    return () => {
+      unsubDock?.();
+      unsubFocus?.();
+    };
+  }, [
+    collapseOnBlur,
+    focusAndResizeInput,
+    submitTranslation,
+    syncMousePassThrough
+  ]);
+
+  // --- Persist Preferences & Chat ---
   useEffect(() => {
     localStorage.setItem("sourceLang", sourceLang);
   }, [sourceLang]);
@@ -324,282 +503,103 @@ export default function App() {
     localStorage.setItem("provider", provider);
   }, [provider]);
 
-  // --- Debounced Translation ---
   useEffect(() => {
-    if (!inputText.trim()) {
-      setTranslatedText("");
-      setStatus("idle");
-      setErrorMessage("");
-      return;
+    try {
+      const toSave = messages
+        .filter((m) => m.status !== "translating")
+        .slice(-50);
+      localStorage.setItem("translay_messages", JSON.stringify(toSave));
+    } catch {
+      // Ignore storage quota errors
     }
+  }, [messages]);
 
-    setStatus("translating");
-    setErrorMessage("");
-
-    const delayDebounceFn = setTimeout(async () => {
-      try {
-        let result = "";
-        if (provider === "google") {
-          result = await translateWithGoogle(inputText, sourceLang, targetLang);
-        } else if (provider === "appsScript") {
-          result = await translateWithAppsScript(inputText, sourceLang, targetLang, appsScriptUrl);
-        } else if (provider === "gemini") {
-          result = await translateWithGemini(inputText, sourceLang, targetLang, geminiKey);
-        }
-        setTranslatedText(result);
-        setStatus("idle");
-      } catch (e) {
-        console.error(e);
-        setErrorMessage(e.message || "Translation failed.");
-        setStatus("error");
-      }
-    }, 400);
-
-    return () => clearTimeout(delayDebounceFn);
-  }, [inputText, sourceLang, targetLang, provider, appsScriptUrl, geminiKey]);
-
-  // --- Clipboard Copy ---
-  const copyTranslation = () => {
-    if (!translatedText) {
-      showToast("Nothing to copy!");
-      return;
-    }
-    navigator.clipboard.writeText(translatedText)
-      .then(() => {
-        showToast("Translation copied!");
-      })
-      .catch((err) => {
-        console.error("Clipboard copy failed: ", err);
-        showToast("Failed to copy");
-      });
-  };
-
-  // --- Text-To-Speech (TTS) ---
-  const speakText = (text, langCode) => {
-    if (!window.speechSynthesis) {
-      showToast("Speech synthesis not supported in this browser");
-      return;
-    }
-    
-    window.speechSynthesis.cancel();
-    if (!text) return;
-    
-    if (langCode === "auto") {
-      setStatus("translating");
-      detectLanguage(text).then(detected => {
-        setStatus("idle");
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = detected;
-        window.speechSynthesis.speak(utterance);
-      }).catch(e => {
-        setStatus("error");
-        console.error(e);
-      });
-    } else {
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = langCode;
-      window.speechSynthesis.speak(utterance);
-    }
-  };
-
-  // --- Toast Manager ---
-  const showToast = (message) => {
-    setToastMessage(message);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 2000);
-  };
-
-  // --- Swap Languages ---
-  const swapLanguages = () => {
-    if (sourceLang === "auto") {
-      if (!inputText) {
-        showToast("Enter text first to detect and swap languages");
-        return;
-      }
-      setStatus("translating");
-      detectLanguage(inputText).then(detected => {
-        setStatus("idle");
-        setSourceLang(targetLang);
-        setTargetLang(detected);
-        setInputText(translatedText);
-        setTranslatedText(inputText);
-      }).catch(e => {
-        setStatus("error");
-        console.error(e);
-      });
-    } else {
-      const tempSource = sourceLang;
-      setSourceLang(targetLang);
-      setTargetLang(tempSource);
-      setInputText(translatedText);
-      setTranslatedText(inputText);
-    }
-  };
-
-  // --- Clear Text ---
-  const clearAllText = () => {
-    setInputText("");
-    setTranslatedText("");
-    setStatus("idle");
-    setErrorMessage("");
-    if (inputRef.current) inputRef.current.focus();
-  };
-
-  // --- Save Settings ---
-  const saveSettings = (e) => {
-    e.preventDefault();
-    
-    // Validate that the global hotkey has at least one modifier key
-    const parts = tempShortcuts.globalToggle ? tempShortcuts.globalToggle.split("+") : [];
-    const hasModifier = parts.some(part => [
-      "ControlLeft", "ControlRight", "Control",
-      "ShiftLeft", "ShiftRight", "Shift",
-      "AltLeft", "AltRight", "Alt",
-      "MetaLeft", "MetaRight", "Meta", "Super"
-    ].includes(part));
-    
-    let finalShortcuts = tempShortcuts;
-    if (!hasModifier) {
-      finalShortcuts = {
-        ...tempShortcuts,
-        globalToggle: shortcuts.globalToggle || "Control+Shift+Space"
-      };
-      setTempShortcuts(finalShortcuts);
-    }
-    
-    setGeminiKey(tempGeminiKey);
-    setAppsScriptUrl(tempAppsScriptUrl);
-    setShortcuts(finalShortcuts);
-    setOpenAtStartup(tempOpenAtStartup);
-    setHideOnBlurState(tempHideOnBlur);
-    setFooterMode(tempFooterMode);
-    setTheme(tempTheme);
-    setOpacity(tempOpacity);
-    
-    localStorage.setItem("geminiKey", tempGeminiKey);
-    localStorage.setItem("appsScriptUrl", tempAppsScriptUrl);
-    localStorage.setItem("appShortcuts", JSON.stringify(finalShortcuts));
-    localStorage.setItem("hideOnBlur", tempHideOnBlur.toString());
-    localStorage.setItem("footerMode", tempFooterMode);
-    localStorage.setItem("appTheme", tempTheme);
-    localStorage.setItem("appOpacity", tempOpacity.toString());
-    
-    if (window.electron) {
-      window.electron.toggleStartup(tempOpenAtStartup);
-      window.electron.setHideOnBlur(tempHideOnBlur);
-      window.electron.setGlobalShortcut(finalShortcuts.globalToggle).then(success => {
-        if (!success) {
-          showToast("Global hotkey failed to register! It might be in use by another app.");
-        } else {
-          showToast("Settings saved!");
-        }
-      });
-    } else {
-      showToast("Settings saved!");
-    }
-    
-    setIsSettingsOpen(false);
-  };
-
-  // --- Settings Defaults Close ---
-  const closeSettingsModal = () => {
-    setTempGeminiKey(geminiKey);
-    setTempAppsScriptUrl(appsScriptUrl);
-    setTempShortcuts(shortcuts);
-    setTempOpenAtStartup(openAtStartup);
-    setTempHideOnBlur(hideOnBlur);
-    setTempFooterMode(footerMode);
-    setTempTheme(theme);
-    setTempOpacity(opacity);
-    setRecordingAction(null);
-    setIsSettingsOpen(false);
-    if (window.electron) {
-      window.electron.setHideOnBlur(hideOnBlur); // Restore hide-on-blur state
-    }
-  };
-
-  const closeWelcomeTip = () => {
-    localStorage.setItem("hasSeenFooterIntro", "true");
-    setShowWelcomeTip(false);
-  };
-
-  // --- Keyboard Shortcuts Global Handler ---
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      // If user is recording a shortcut, let the recording input handle it exclusively
-      if (recordingAction) return;
+    if (isExpanded && feedEndRef.current) {
+      feedEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, isExpanded]);
 
-      // Escape key checks
-      if (e.key === "Escape") {
-        if (isSettingsOpen) {
-          closeSettingsModal();
-          e.preventDefault();
-          return;
-        } else if (isMenuOpen) {
-          setIsMenuOpen(false);
-          e.preventDefault();
-          return;
-        } else if (activeDropdown) {
-          setActiveDropdown(null);
-          e.preventDefault();
-          return;
-        }
+  // --- Modifier Key Tracking (for shortcut recording) ---
+  useEffect(() => {
+    const updateModifier = (e, isDown) => {
+      if (Object.prototype.hasOwnProperty.call(heldModifiersRef.current, e.code)) {
+        heldModifiersRef.current[e.code] = isDown;
       }
+    };
+    const onDown = (e) => updateModifier(e, true);
+    const onUp = (e) => updateModifier(e, false);
+    const onBlur = () => {
+      Object.keys(heldModifiersRef.current).forEach((k) => {
+        heldModifiersRef.current[k] = false;
+      });
+    };
+    window.addEventListener("keydown", onDown, true);
+    window.addEventListener("keyup", onUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown, true);
+      window.removeEventListener("keyup", onUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
 
-      // Action Menu toggle (Ctrl+K)
-      if (e.ctrlKey && e.code === "KeyK") {
-        e.preventDefault();
-        if (isSettingsOpen) return;
-        setIsMenuOpen(prev => !prev);
-        return;
+  // --- Mascot Tab Vertical Y-Axis Dragging ---
+  useEffect(() => {
+    const handlePointerMove = (e) => {
+      if (!tabDragRef.current.active) return;
+      const deltaY = e.screenY - tabDragRef.current.startY;
+      if (!tabDragRef.current.moved && Math.abs(deltaY) > 4) {
+        tabDragRef.current.moved = true;
+        setIsDraggingTab(true);
       }
-
-      // Open Settings directly with Ctrl + ,
-      if (e.ctrlKey && e.key === ",") {
-        e.preventDefault();
-        setIsSettingsOpen(true);
-        return;
-      }
-
-      // Prevent key shortcuts while typing in active search/settings inputs
-      if (isSettingsOpen || isMenuOpen) return;
-
-      // Match custom app-level shortcuts
-      if (matchShortcut(e, shortcuts.copy, heldModifiersRef.current)) {
-        e.preventDefault();
-        copyTranslation();
-      } else if (matchShortcut(e, shortcuts.swap, heldModifiersRef.current)) {
-        e.preventDefault();
-        swapLanguages();
-      } else if (matchShortcut(e, shortcuts.speakInput, heldModifiersRef.current)) {
-        e.preventDefault();
-        speakText(inputText, sourceLang);
-      } else if (matchShortcut(e, shortcuts.speakTranslation, heldModifiersRef.current)) {
-        e.preventDefault();
-        speakText(translatedText, targetLang);
-      } else if (matchShortcut(e, shortcuts.clear, heldModifiersRef.current)) {
-        e.preventDefault();
-        clearAllText();
+      if (tabDragRef.current.moved && window.electron) {
+        window.electron.pillDragMove(deltaY);
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isSettingsOpen, isMenuOpen, activeDropdown, inputText, translatedText, sourceLang, targetLang, shortcuts, recordingAction]);
+    const handlePointerUp = () => {
+      if (!tabDragRef.current.active) return;
+      const wasMoved = tabDragRef.current.moved;
+      tabDragRef.current.active = false;
+      tabDragRef.current.moved = false;
+      setIsDraggingTab(false);
 
-  // Focus inputs on open
-  useEffect(() => {
-    if (isMenuOpen && menuSearchRef.current) {
-      menuSearchRef.current.focus();
-      setMenuQuery("");
-      setMenuSelectedIndex(0);
-    } else if (!isMenuOpen && !isSettingsOpen && inputRef.current) {
-      inputRef.current.focus();
+      if (window.electron) {
+        window.electron.pillDragEnd();
+      }
+      if (!wasMoved) {
+        toggleSidebar();
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, [toggleSidebar]);
+
+  const handleTabPointerDown = (e) => {
+    if (e.button !== 0) return;
+    if (e.target instanceof Element && e.target.closest("[data-no-drag='true']")) {
+      return;
     }
-  }, [isMenuOpen, isSettingsOpen]);
+    syncMousePassThrough(false);
+    tabDragRef.current = {
+      active: true,
+      startY: e.screenY,
+      moved: false
+    };
+    if (window.electron) {
+      window.electron.pillDragStart();
+    }
+  };
 
-  // Click outside dropdowns to close
+  // --- Close dropdowns on outside click ---
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
@@ -610,34 +610,261 @@ export default function App() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // --- Shortcut Recorder Handler ---
-  const [recordingShortcutText, setRecordingShortcutText] = useState("");
-
-  const startRecording = (actionKey) => {
-    setRecordingAction(actionKey);
-    setRecordingShortcutText("Press keys...");
+  // --- Open / Close Settings ---
+  const openSettingsModal = useCallback(() => {
+    setTempProvider(provider);
+    setTempGeminiKey(geminiKey);
+    setTempAppsScriptUrl(appsScriptUrl);
+    setTempDockSide(dockSide);
+    setTempGlobalShortcut(globalShortcut);
+    setTempAutoCapture(autoCaptureClipboard);
+    setTempAutoTranslate(autoTranslateClipboard);
+    setTempCollapseOnBlur(collapseOnBlur);
+    setTempOpenAtStartup(openAtStartup);
+    setRecordingShortcut(false);
+    setRecordingText("");
+    setSettingsTab("general");
+    setIsSettingsOpen(true);
     if (window.electron) {
-      window.electron.setHideOnBlur(false); // Disable hide-on-blur while recording
+      window.electron.setCollapseOnBlur(false);
+    }
+  }, [
+    provider,
+    geminiKey,
+    appsScriptUrl,
+    dockSide,
+    globalShortcut,
+    autoCaptureClipboard,
+    autoTranslateClipboard,
+    collapseOnBlur,
+    openAtStartup
+  ]);
+
+  const closeSettingsModal = useCallback(() => {
+    setRecordingShortcut(false);
+    setRecordingText("");
+    setIsSettingsOpen(false);
+    if (window.electron) {
+      window.electron.setCollapseOnBlur(collapseOnBlur);
+    }
+  }, [collapseOnBlur]);
+
+  const saveSettings = async (e) => {
+    e.preventDefault();
+
+    setProvider(tempProvider);
+    setGeminiKey(tempGeminiKey);
+    setAppsScriptUrl(tempAppsScriptUrl);
+    setDockSide(tempDockSide);
+    setGlobalShortcut(tempGlobalShortcut);
+    setAutoCaptureClipboard(tempAutoCapture);
+    setAutoTranslateClipboard(tempAutoTranslate);
+    setCollapseOnBlur(tempCollapseOnBlur);
+    setOpenAtStartup(tempOpenAtStartup);
+
+    localStorage.setItem("provider", tempProvider);
+    localStorage.setItem("geminiKey", tempGeminiKey);
+    localStorage.setItem("appsScriptUrl", tempAppsScriptUrl);
+    localStorage.setItem("translay_globalShortcut", tempGlobalShortcut);
+    localStorage.setItem("translay_autoCapture", String(tempAutoCapture));
+    localStorage.setItem(
+      "translay_autoTranslateClipboard",
+      String(tempAutoTranslate)
+    );
+    localStorage.setItem("translay_collapseOnBlur", String(tempCollapseOnBlur));
+
+    if (window.electron) {
+      await window.electron.setDockSide(tempDockSide);
+      await window.electron.setCollapseOnBlur(tempCollapseOnBlur);
+      await window.electron.toggleStartup(tempOpenAtStartup);
+      const ok = await window.electron.setGlobalShortcut(tempGlobalShortcut);
+      showToast(ok ? "Settings saved" : "Settings saved (hotkey unavailable)");
+    } else {
+      showToast("Settings saved");
+    }
+
+    setIsSettingsOpen(false);
+  };
+
+  // --- Actions ---
+  const handleSend = () => {
+    if (!inputText.trim()) return;
+    const textToSend = inputText;
+    setInputText("");
+    if (inputRef.current) {
+      inputRef.current.style.height = "auto";
+    }
+    submitTranslation(textToSend);
+  };
+
+  const handleInputKeyDown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleSend();
     }
   };
-  
-  const stopRecording = () => {
-    setRecordingAction(null);
-    setRecordingShortcutText("");
-    if (window.electron) {
-      window.electron.setHideOnBlur(hideOnBlur); // Restore hide-on-blur state
-    }
+
+  const handleInputChange = (e) => {
+    setInputText(e.target.value);
+    e.target.style.height = "auto";
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
   };
 
-  const handleRecordKeyDown = (e, actionKey) => {
+  const swapLanguages = useCallback(() => {
+    if (sourceLang === "auto") {
+      const lastDone = [...messages]
+        .reverse()
+        .find((m) => m.detectedLang && m.detectedLang !== "auto");
+      const fallback =
+        lastDone?.detectedLang && lastDone.detectedLang !== targetLang
+          ? lastDone.detectedLang
+          : targetLang === "ar"
+            ? "en"
+            : "ar";
+      setSourceLang(targetLang);
+      setTargetLang(fallback);
+    } else {
+      setSourceLang(targetLang);
+      setTargetLang(sourceLang);
+    }
+  }, [messages, sourceLang, targetLang]);
+
+  const clearChat = useCallback(() => {
+    setMessages([]);
+    localStorage.removeItem("translay_messages");
+    showToast("Chat cleared");
+    focusAndResizeInput();
+  }, [focusAndResizeInput, showToast]);
+
+  const copyMessage = useCallback(
+    (msg) => {
+      if (!msg?.translatedText) return;
+      navigator.clipboard
+        .writeText(msg.translatedText)
+        .then(() => {
+          setCopiedId(msg.id);
+          setTimeout(() => {
+            setCopiedId((prev) => (prev === msg.id ? null : prev));
+          }, 1600);
+        })
+        .catch(() => {
+          showToast("Failed to copy");
+        });
+    },
+    [showToast]
+  );
+
+  const speakText = useCallback(
+    (text, langCode) => {
+      if (!window.speechSynthesis || !text) {
+        showToast("Speech synthesis unavailable");
+        return;
+      }
+      window.speechSynthesis.cancel();
+      if (langCode === "auto") {
+        detectLanguage(text)
+          .then((detected) => {
+            const u = new SpeechSynthesisUtterance(text);
+            u.lang = detected || "en";
+            window.speechSynthesis.speak(u);
+          })
+          .catch(() => {
+            const u = new SpeechSynthesisUtterance(text);
+            window.speechSynthesis.speak(u);
+          });
+      } else {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = langCode;
+        window.speechSynthesis.speak(u);
+      }
+    },
+    [showToast]
+  );
+
+  // --- Keyboard Shortcuts inside App ---
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (recordingShortcut) return;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (isSettingsOpen) {
+          closeSettingsModal();
+          return;
+        }
+        if (isMenuOpen) {
+          setIsMenuOpen(false);
+          return;
+        }
+        if (activeDropdown) {
+          setActiveDropdown(null);
+          return;
+        }
+        if (isExpanded) {
+          collapseSidebar();
+        }
+        return;
+      }
+
+      if (e.altKey && e.code === "Space") {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
+        e.preventDefault();
+        if (!isSettingsOpen && isExpanded) {
+          setIsMenuOpen((prev) => !prev);
+          setMenuQuery("");
+          setMenuSelectedIndex(0);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        if (isExpanded) {
+          if (isSettingsOpen) closeSettingsModal();
+          else openSettingsModal();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeDropdown,
+    closeSettingsModal,
+    collapseSidebar,
+    isExpanded,
+    isMenuOpen,
+    isSettingsOpen,
+    openSettingsModal,
+    recordingShortcut,
+    toggleSidebar
+  ]);
+
+  useEffect(() => {
+    if (isMenuOpen && menuSearchRef.current) {
+      menuSearchRef.current.focus();
+    }
+  }, [isMenuOpen]);
+
+  // --- Shortcut Recorder ---
+  const handleRecordKeyDown = (e) => {
     e.preventDefault();
     e.stopPropagation();
 
-    const isModifier = [
-      "ControlLeft", "ControlRight",
-      "ShiftLeft", "ShiftRight",
-      "AltLeft", "AltRight",
-      "MetaLeft", "MetaRight"
+    const isMod = [
+      "ControlLeft",
+      "ControlRight",
+      "ShiftLeft",
+      "ShiftRight",
+      "AltLeft",
+      "AltRight",
+      "MetaLeft",
+      "MetaRight"
     ].includes(e.code);
 
     const mods = [];
@@ -650,691 +877,808 @@ export default function App() {
     if (heldModifiersRef.current.MetaLeft || e.code === "MetaLeft") mods.push("MetaLeft");
     if (heldModifiersRef.current.MetaRight || e.code === "MetaRight") mods.push("MetaRight");
 
-    if (isModifier) {
-      if (mods.length > 0) {
-        setRecordingShortcutText(mods.map(m => formatShortcutDisplay(m)).join(" + ") + " + ...");
-      } else {
-        setRecordingShortcutText("Press keys...");
-      }
+    if (isMod) {
+      setRecordingText(
+        mods.length > 0
+          ? `${mods.map((m) => formatShortcutDisplay(m)).join(" + ")} + ...`
+          : "Press shortcut..."
+      );
       return;
     }
 
-    if (actionKey === "globalToggle" && mods.length === 0) {
-      setRecordingShortcutText("Needs modifier (Ctrl/Alt/Shift/Win)!");
+    if (mods.length === 0) {
+      setRecordingText("Include Ctrl, Alt, Shift, or Win");
       return;
     }
 
-    const parts = [...mods, e.code];
-    const shortcutStr = parts.join("+");
-
-    setTempShortcuts(prev => ({
-      ...prev,
-      [actionKey]: shortcutStr
-    }));
-    setRecordingAction(null);
-    setRecordingShortcutText("");
-    if (window.electron) {
-      window.electron.setHideOnBlur(hideOnBlur); // Restore hide-on-blur state
-    }
+    setTempGlobalShortcut([...mods, e.code].join("+"));
+    setRecordingShortcut(false);
+    setRecordingText("");
   };
 
-  const handleRecordKeyUp = (e, actionKey) => {
-    e.preventDefault();
-    e.stopPropagation();
+  // --- Command Menu Items ---
+  const lastCompletedMsg = [...messages]
+    .reverse()
+    .find((m) => m.status === "done" && m.translatedText);
 
-    const mods = [];
-    if (heldModifiersRef.current.ControlLeft) mods.push("ControlLeft");
-    if (heldModifiersRef.current.ControlRight) mods.push("ControlRight");
-    if (heldModifiersRef.current.ShiftLeft) mods.push("ShiftLeft");
-    if (heldModifiersRef.current.ShiftRight) mods.push("ShiftRight");
-    if (heldModifiersRef.current.AltLeft) mods.push("AltLeft");
-    if (heldModifiersRef.current.AltRight) mods.push("AltRight");
-    if (heldModifiersRef.current.MetaLeft) mods.push("MetaLeft");
-    if (heldModifiersRef.current.MetaRight) mods.push("MetaRight");
-
-    if (mods.length > 0) {
-      setRecordingShortcutText(mods.map(m => formatShortcutDisplay(m)).join(" + ") + " + ...");
-    } else {
-      setRecordingShortcutText("Press keys...");
-    }
-  };
-
-  // --- Action Menu Items ---
   const menuItems = [
-    { id: "swap", title: "Swap Languages", shortcut: renderKeycaps(shortcuts.swap), icon: ArrowLeftRight, action: () => { swapLanguages(); setIsMenuOpen(false); } },
-    { id: "copy", title: "Copy Translation", shortcut: renderKeycaps(shortcuts.copy), icon: Copy, action: () => { copyTranslation(); setIsMenuOpen(false); } },
-    { id: "speak_in", title: "Speak Input Text", shortcut: renderKeycaps(shortcuts.speakInput), icon: Volume2, action: () => { speakText(inputText, sourceLang); setIsMenuOpen(false); } },
-    { id: "speak_out", title: "Speak Translation", shortcut: renderKeycaps(shortcuts.speakTranslation), icon: Volume2, action: () => { speakText(translatedText, targetLang); setIsMenuOpen(false); } },
-    { id: "clear", title: "Clear All Text", shortcut: renderKeycaps(shortcuts.clear), icon: Trash2, action: () => { clearAllText(); setIsMenuOpen(false); } },
-    { id: "settings", title: "Open Settings", shortcut: [<span key="meta" className="key-cap">Ctrl</span>, <span key="comma" className="key-cap">,</span>], icon: Settings, action: () => { setIsSettingsOpen(true); setIsMenuOpen(false); } },
-    { 
-      id: "quit", 
-      title: "Quit AuraTranslate", 
-      shortcut: [<span key="meta" className="key-cap">Alt</span>, <span key="f4" className="key-cap">F4</span>], 
-      icon: LogOut, 
-      action: () => { 
-        if (window.electron) {
-          window.electron.closeApp(); 
-        } else {
-          showToast("Quit not supported in browser mode");
-        }
-      },
-      visibleOnlyInElectron: true
+    {
+      id: "swap",
+      title: "Swap Languages",
+      icon: ArrowLeftRight,
+      action: () => {
+        swapLanguages();
+        setIsMenuOpen(false);
+      }
     },
+    {
+      id: "copy-last",
+      title: "Copy Latest Translation",
+      icon: Copy,
+      action: () => {
+        if (lastCompletedMsg) copyMessage(lastCompletedMsg);
+        else showToast("No translation yet");
+        setIsMenuOpen(false);
+      }
+    },
+    {
+      id: "clear",
+      title: "Clear Chat History",
+      icon: Trash2,
+      action: () => {
+        clearChat();
+        setIsMenuOpen(false);
+      }
+    },
+    {
+      id: "dock-side",
+      title: `Move Dock to ${dockSide === "right" ? "Left" : "Right"} Edge`,
+      icon: Sliders,
+      action: async () => {
+        const nextSide = dockSide === "right" ? "left" : "right";
+        setDockSide(nextSide);
+        if (window.electron) await window.electron.setDockSide(nextSide);
+        setIsMenuOpen(false);
+      }
+    },
+    {
+      id: "settings",
+      title: "Open Settings",
+      icon: Settings,
+      shortcut: [
+        <span key="c" className="key-cap">
+          Ctrl
+        </span>,
+        <span key="k" className="key-cap">
+          ,
+        </span>
+      ],
+      action: () => {
+        setIsMenuOpen(false);
+        openSettingsModal();
+      }
+    },
+    {
+      id: "collapse",
+      title: "Collapse to Mascot Tab",
+      icon: X,
+      shortcut: [
+        <span key="esc" className="key-cap">
+          Esc
+        </span>
+      ],
+      action: () => {
+        collapseSidebar();
+      }
+    },
+    ...(isElectron
+      ? [
+          {
+            id: "quit",
+            title: "Quit TranSlay",
+            icon: LogOut,
+            action: () => window.electron.closeApp()
+          }
+        ]
+      : [])
   ];
 
-  const filteredMenuItems = menuItems.filter(item => {
-    if (item.visibleOnlyInElectron && !window.electron) return false;
-    return item.title.toLowerCase().includes(menuQuery.toLowerCase());
-  });
+  const filteredMenu = menuItems.filter((item) =>
+    item.title.toLowerCase().includes(menuQuery.toLowerCase())
+  );
 
   const handleMenuKeyDown = (e) => {
+    if (filteredMenu.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setMenuSelectedIndex(prev => (prev + 1) % filteredMenuItems.length);
+      setMenuSelectedIndex((prev) => (prev + 1) % filteredMenu.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setMenuSelectedIndex(prev => (prev - 1 + filteredMenuItems.length) % filteredMenuItems.length);
+      setMenuSelectedIndex(
+        (prev) => (prev - 1 + filteredMenu.length) % filteredMenu.length
+      );
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (filteredMenuItems[menuSelectedIndex]) {
-        filteredMenuItems[menuSelectedIndex].action();
-      }
+      filteredMenu[menuSelectedIndex]?.action();
     }
   };
 
-  // --- Rendering Languages Helper ---
-  const renderDropdownList = (type) => {
-    const currentLang = type === "source" ? sourceLang : targetLang;
-    const selectLang = (code) => {
-      if (type === "source") {
-        if (code === targetLang) {
-          setTargetLang(sourceLang === "auto" ? "en" : sourceLang);
-        }
-        setSourceLang(code);
-      } else {
-        if (code === sourceLang) {
-          setSourceLang(targetLang);
-        }
-        setTargetLang(code);
-      }
-      setActiveDropdown(null);
-    };
-
+  // --- Language Dropdown List ---
+  const renderLangDropdown = (type) => {
+    const selected = type === "source" ? sourceLang : targetLang;
     return (
-      <div className="select-dropdown-list" ref={dropdownRef}>
+      <div className="lang-dropdown">
         {Object.entries(LANGUAGE_MAP).map(([code, name]) => {
           if (type === "target" && code === "auto") return null;
           return (
-            <div 
-              key={code} 
-              className={`select-item ${currentLang === code ? "selected" : ""}`}
-              onClick={() => selectLang(code)}
+            <button
+              key={code}
+              type="button"
+              className={`lang-option ${selected === code ? "active" : ""}`}
+              onClick={() => {
+                if (type === "source") {
+                  if (code === targetLang) {
+                    setTargetLang(sourceLang === "auto" ? "en" : sourceLang);
+                  }
+                  setSourceLang(code);
+                } else {
+                  if (code === sourceLang) {
+                    setSourceLang(targetLang);
+                  }
+                  setTargetLang(code);
+                }
+                setActiveDropdown(null);
+              }}
             >
               <span>{name}</span>
-              {currentLang === code && <Check size={14} />}
-            </div>
+              {selected === code && <Check size={13} />}
+            </button>
           );
         })}
       </div>
     );
   };
 
+  const shellClass = [
+    "app-shell",
+    !isElectron ? "is-browser" : "",
+    dockSide === "left" ? "dock-left" : "dock-right"
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const inputPlaceholder =
+    sourceLang === "ar" ? "مراسلة TranSlay..." : "Translate with TranSlay...";
+
+  const PeekChevron =
+    dockSide === "right"
+      ? isPeeking
+        ? ChevronLeft
+        : ChevronRight
+      : isPeeking
+        ? ChevronRight
+        : ChevronLeft;
+
   return (
-    <div 
-      className="palette-container" 
-      data-theme={theme}
-      style={{ "--card-opacity": opacity }}
-    >
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="toast-notification">
-          <Sparkles size={16} />
-          <span>{toastMessage}</span>
-        </div>
-      )}
+    <div className={shellClass}>
+      <div className="dock-workspace">
+        {/* Expandable Dark Chat Panel (380px x 540px) */}
+        <div
+          className={`sidebar-panel-slot ${isExpanded ? "expanded" : "collapsed"}`}
+          data-interactive={isExpanded ? "true" : "false"}
+        >
+          <div className="sidebar-card">
+            {/* Toast */}
+            {toastMessage && (
+              <div className="toast-pill">
+                <Sparkles size={13} />
+                <span>{toastMessage}</span>
+              </div>
+            )}
 
-      {/* Palette Header */}
-      <div className="palette-header">
-        {/* Source Language Select */}
-        <div className="header-left">
-          {sourceLang !== "auto" && (
-            <button className="back-btn" onClick={() => setSourceLang("auto")} title="Reset to Detect Language">
-              <X size={16} />
-            </button>
-          )}
-          <div className="select-wrapper">
-            <button 
-              className="select-trigger" 
-              onClick={() => setActiveDropdown(activeDropdown === "source" ? null : "source")}
-            >
-              <span>{LANGUAGE_MAP[sourceLang] || sourceLang}</span>
-              <ChevronDown size={16} />
-            </button>
-            {activeDropdown === "source" && renderDropdownList("source")}
+            {/* Header Bar */}
+            <header className="sidebar-header">
+              <div className="header-left-group">
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-collapse"
+                  onClick={collapseSidebar}
+                  title="Collapse to edge mascot (Esc)"
+                  aria-label="Collapse to edge mascot"
+                >
+                  <X size={15} />
+                </button>
+
+                <div className="lang-bar" ref={dropdownRef}>
+                  <div className="lang-select-wrap">
+                    <button
+                      type="button"
+                      className="lang-trigger"
+                      onClick={() =>
+                        setActiveDropdown(
+                          activeDropdown === "source" ? null : "source"
+                        )
+                      }
+                      title={`Source: ${LANGUAGE_MAP[sourceLang] || sourceLang}`}
+                    >
+                      <span>
+                        {SHORT_LANG_LABELS[sourceLang] ||
+                          LANGUAGE_MAP[sourceLang] ||
+                          sourceLang}
+                      </span>
+                      <ChevronDown size={12} />
+                    </button>
+                    {activeDropdown === "source" && renderLangDropdown("source")}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="lang-swap-btn"
+                    onClick={swapLanguages}
+                    title="Swap languages"
+                    aria-label="Swap languages"
+                  >
+                    <ArrowLeftRight size={12} />
+                  </button>
+
+                  <div className="lang-select-wrap">
+                    <button
+                      type="button"
+                      className="lang-trigger"
+                      onClick={() =>
+                        setActiveDropdown(
+                          activeDropdown === "target" ? null : "target"
+                        )
+                      }
+                      title={`Target: ${LANGUAGE_MAP[targetLang] || targetLang}`}
+                    >
+                      <span>
+                        {SHORT_LANG_LABELS[targetLang] ||
+                          LANGUAGE_MAP[targetLang] ||
+                          targetLang}
+                      </span>
+                      <ChevronDown size={12} />
+                    </button>
+                    {activeDropdown === "target" && renderLangDropdown("target")}
+                  </div>
+                </div>
+              </div>
+
+              <div className="header-right-group">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={clearChat}
+                  disabled={messages.length === 0}
+                  title="Clear chat"
+                  aria-label="Clear chat"
+                >
+                  <Trash2 size={14} />
+                </button>
+
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={openSettingsModal}
+                  title="Settings (Ctrl+,)"
+                  aria-label="Settings"
+                >
+                  <Settings size={14} />
+                </button>
+
+                <div className="brand-badge" title="TranSlay">
+                  <img
+                    src={BOT_IMAGE_SRC}
+                    alt="TranSlay bot"
+                    className="brand-mini-bot"
+                  />
+                  <span className="brand-title">TranSlay</span>
+                </div>
+              </div>
+            </header>
+
+            {/* Scrollable Translation Feed */}
+            <main className="chat-feed">
+              {messages.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon-wrap">
+                    <img
+                      src={BOT_IMAGE_SRC}
+                      alt="TranSlay Mascot"
+                      className="empty-bot-img"
+                    />
+                  </div>
+                  <div className="empty-title">TranSlay</div>
+                  <p className="empty-subtitle" dir="auto">
+                    Instant floating translation across English, Arabic, and 15+
+                    languages — zero cost.
+                  </p>
+                  <div className="empty-hints">
+                    <span className="hint-chip">Enter to translate</span>
+                    <span className="hint-chip">Shift+Enter newline</span>
+                    <span className="hint-chip">
+                      {formatShortcutDisplay(globalShortcut)}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  const displaySrc =
+                    msg.detectedLang && msg.detectedLang !== "auto"
+                      ? msg.detectedLang
+                      : msg.sourceLang;
+                  return (
+                    <div key={msg.id} className="chat-turn">
+                      <div className="user-bubble-wrap">
+                        <div className="user-bubble" dir="auto">
+                          {msg.sourceText}
+                        </div>
+                      </div>
+
+                      <div className="assistant-output">
+                        {msg.status === "translating" ? (
+                          <div className="translating-row">
+                            <div className="pulse-dots">
+                              <span />
+                              <span />
+                              <span />
+                            </div>
+                            <span>Translating...</span>
+                          </div>
+                        ) : msg.status === "error" ? (
+                          <div className="error-box">
+                            <span>{msg.error}</span>
+                            <button
+                              type="button"
+                              className="retry-btn"
+                              onClick={() =>
+                                submitTranslation(
+                                  msg.sourceText,
+                                  msg.sourceLang,
+                                  msg.targetLang
+                                )
+                              }
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="translated-text" dir="auto">
+                              {msg.translatedText}
+                            </div>
+                            <div className="output-actions">
+                              <div className="output-action-buttons">
+                                <button
+                                  type="button"
+                                  className={`msg-action-btn ${
+                                    copiedId === msg.id ? "copied" : ""
+                                  }`}
+                                  onClick={() => copyMessage(msg)}
+                                  title="Copy translation"
+                                >
+                                  {copiedId === msg.id ? (
+                                    <>
+                                      <Check size={13} />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy size={13} />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="msg-action-btn"
+                                  onClick={() =>
+                                    speakText(msg.translatedText, msg.targetLang)
+                                  }
+                                  title="Listen to translation"
+                                >
+                                  <Volume2 size={13} />
+                                  <span>Listen</span>
+                                </button>
+                              </div>
+                              <span className="msg-meta">
+                                {displaySrc} → {msg.targetLang}
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={feedEndRef} />
+            </main>
+
+            {/* Bottom Pill Input Bar */}
+            <footer className="input-bar-container">
+              <div className="input-pill">
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  dir="auto"
+                  className="chat-input"
+                  placeholder={inputPlaceholder}
+                  value={inputText}
+                  onChange={handleInputChange}
+                  onKeyDown={handleInputKeyDown}
+                />
+                <button
+                  type="button"
+                  className={`send-btn ${inputText.trim() ? "active" : ""}`}
+                  onClick={handleSend}
+                  disabled={!inputText.trim()}
+                  title="Translate (Enter)"
+                  aria-label="Translate"
+                >
+                  <ArrowUp size={16} />
+                </button>
+              </div>
+            </footer>
+
+            {/* Settings Modal */}
+            {isSettingsOpen && (
+              <div className="modal-overlay" onClick={closeSettingsModal}>
+                <form
+                  className="modal-card"
+                  onClick={(e) => e.stopPropagation()}
+                  onSubmit={saveSettings}
+                >
+                  <div className="modal-header">
+                    <h3>TranSlay Settings</h3>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={closeSettingsModal}
+                      aria-label="Close settings"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+
+                  <div className="settings-tabs">
+                    <button
+                      type="button"
+                      className={`tab-btn ${
+                        settingsTab === "general" ? "active" : ""
+                      }`}
+                      onClick={() => setSettingsTab("general")}
+                    >
+                      <Sliders size={13} />
+                      <span>General</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`tab-btn ${
+                        settingsTab === "shortcuts" ? "active" : ""
+                      }`}
+                      onClick={() => setSettingsTab("shortcuts")}
+                    >
+                      <Keyboard size={13} />
+                      <span>Hotkeys</span>
+                    </button>
+                  </div>
+
+                  <div className="modal-body">
+                    {settingsTab === "general" ? (
+                      <>
+                        <div className="field-group">
+                          <label>Translation Engine (Free)</label>
+                          <select
+                            className="field-input"
+                            value={tempProvider}
+                            onChange={(e) => setTempProvider(e.target.value)}
+                          >
+                            <option value="google">
+                              Google Translate (Free Keyless)
+                            </option>
+                            <option value="appsScript">
+                              Google Apps Script (Custom URL)
+                            </option>
+                            <option value="gemini">
+                              Gemini API (Free Tier Key)
+                            </option>
+                          </select>
+                        </div>
+
+                        {tempProvider === "appsScript" && (
+                          <div className="field-group">
+                            <label>Google Apps Script URL</label>
+                            <input
+                              type="url"
+                              className="field-input"
+                              placeholder="https://script.google.com/macros/s/.../exec"
+                              value={tempAppsScriptUrl}
+                              onChange={(e) =>
+                                setTempAppsScriptUrl(e.target.value)
+                              }
+                              required
+                            />
+                          </div>
+                        )}
+
+                        {tempProvider === "gemini" && (
+                          <div className="field-group">
+                            <label>Gemini API Key</label>
+                            <input
+                              type="password"
+                              className="field-input"
+                              placeholder="AIzaSy..."
+                              value={tempGeminiKey}
+                              onChange={(e) => setTempGeminiKey(e.target.value)}
+                              required
+                            />
+                          </div>
+                        )}
+
+                        <div className="field-row">
+                          <div className="field-group">
+                            <label>Dock Edge</label>
+                            <select
+                              className="field-input"
+                              value={tempDockSide}
+                              onChange={(e) => setTempDockSide(e.target.value)}
+                            >
+                              <option value="right">Right Edge</option>
+                              <option value="left">Left Edge</option>
+                            </select>
+                          </div>
+                          <div className="field-group">
+                            <label>Target Language</label>
+                            <select
+                              className="field-input"
+                              value={targetLang}
+                              onChange={(e) => setTargetLang(e.target.value)}
+                            >
+                              {Object.entries(LANGUAGE_MAP).map(([code, name]) =>
+                                code === "auto" ? null : (
+                                  <option key={code} value={code}>
+                                    {name}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+                        </div>
+
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={tempAutoCapture}
+                            onChange={(e) => setTempAutoCapture(e.target.checked)}
+                          />
+                          <span>Pre-fill clipboard text on global hotkey</span>
+                        </label>
+
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={tempAutoTranslate}
+                            disabled={!tempAutoCapture}
+                            onChange={(e) =>
+                              setTempAutoTranslate(e.target.checked)
+                            }
+                          />
+                          <span>Auto-translate captured clipboard text</span>
+                        </label>
+
+                        {isElectron && (
+                          <>
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={tempCollapseOnBlur}
+                                onChange={(e) =>
+                                  setTempCollapseOnBlur(e.target.checked)
+                                }
+                              />
+                              <span>Collapse to edge tab when clicking outside</span>
+                            </label>
+
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={tempOpenAtStartup}
+                                onChange={(e) =>
+                                  setTempOpenAtStartup(e.target.checked)
+                                }
+                              />
+                              <span>Launch TranSlay on system startup</span>
+                            </label>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="field-group">
+                          <label>Global Expand / Collapse Hotkey</label>
+                          <input
+                            type="text"
+                            readOnly
+                            className="field-input shortcut-input"
+                            value={
+                              recordingShortcut
+                                ? recordingText
+                                : formatShortcutDisplay(tempGlobalShortcut)
+                            }
+                            onFocus={() => {
+                              setRecordingShortcut(true);
+                              setRecordingText("Press keys...");
+                            }}
+                            onBlur={() => {
+                              setRecordingShortcut(false);
+                              setRecordingText("");
+                            }}
+                            onKeyDown={handleRecordKeyDown}
+                          />
+                        </div>
+
+                        <div className="field-row">
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => setTempGlobalShortcut("Alt+Space")}
+                          >
+                            Use Alt + Space
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() =>
+                              setTempGlobalShortcut("Control+Shift+Space")
+                            }
+                          >
+                            Use Ctrl + Shift + Space
+                          </button>
+                        </div>
+
+                        <div
+                          style={{
+                            fontSize: "0.75rem",
+                            color: "var(--text-muted)",
+                            lineHeight: 1.5
+                          }}
+                        >
+                          Shortcuts: <strong>Enter</strong> translate,{" "}
+                          <strong>Shift+Enter</strong> newline,{" "}
+                          <strong>Esc</strong> collapse,{" "}
+                          <strong>Ctrl+K</strong> actions.
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={closeSettingsModal}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="btn-solid">
+                      Save
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* Command Palette Overlay (Ctrl+K) */}
+            {isMenuOpen && (
+              <div
+                className="modal-overlay"
+                onClick={() => setIsMenuOpen(false)}
+              >
+                <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                  <div className="cmd-search">
+                    <Search size={15} />
+                    <input
+                      ref={menuSearchRef}
+                      placeholder="Type an action..."
+                      value={menuQuery}
+                      onChange={(e) => {
+                        setMenuQuery(e.target.value);
+                        setMenuSelectedIndex(0);
+                      }}
+                      onKeyDown={handleMenuKeyDown}
+                    />
+                  </div>
+                  <div className="cmd-list">
+                    {filteredMenu.map((item, idx) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`cmd-item ${
+                            idx === menuSelectedIndex ? "active" : ""
+                          }`}
+                          onMouseEnter={() => setMenuSelectedIndex(idx)}
+                          onClick={item.action}
+                        >
+                          <span className="cmd-item-left">
+                            <Icon size={14} />
+                            <span>{item.title}</span>
+                          </span>
+                          {item.shortcut && (
+                            <span style={{ display: "inline-flex", gap: "4px" }}>
+                              {item.shortcut}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    {filteredMenu.length === 0 && (
+                      <div
+                        style={{
+                          padding: "16px",
+                          textAlign: "center",
+                          fontSize: "0.8rem",
+                          color: "var(--text-muted)"
+                        }}
+                      >
+                        No matching actions
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Swap button absolute in center */}
-        <div className="swap-btn-container">
-          <button className="swap-btn" onClick={swapLanguages} title="Swap Languages">
-            <ArrowLeftRight size={16} />
-          </button>
-        </div>
-
-        {/* Target Language Select */}
-        <div className="header-right">
-          <div className="select-wrapper">
-            <button 
-              className="select-trigger" 
-              onClick={() => setActiveDropdown(activeDropdown === "target" ? null : "target")}
-            >
-              <span>{LANGUAGE_MAP[targetLang] || targetLang}</span>
-              <ChevronDown size={16} />
-            </button>
-            {activeDropdown === "target" && renderDropdownList("target")}
-          </div>
-        </div>
-
-        {/* Desktop Custom Window Controls */}
-        <div className="window-controls">
-          <button 
-            type="button" 
-            className="control-btn" 
-            onClick={() => {
-              if (window.electron) window.electron.minimizeApp(); // Standard minimize to Windows taskbar
-            }} 
-            title="Minimize"
+        {/* Connected Mascot Side-Dock Tab (Always Visible & Docked to Edge) */}
+        <div
+          className={`mascot-dock-column ${
+            !isExpanded && isPeeking ? "peeking" : ""
+          }`}
+          data-interactive="true"
+        >
+          <div
+            className={`mascot-tab ${isExpanded ? "connected" : ""} ${
+              isDraggingTab ? "dragging" : ""
+            } ${isMascotReacting ? "reacting" : ""}`}
+            onPointerDown={handleTabPointerDown}
+            onContextMenu={togglePeekMode}
+            onDoubleClick={togglePeekMode}
+            title={
+              isExpanded
+                ? "Collapse TranSlay (drag vertically to reposition)"
+                : isPeeking
+                  ? "Click to open TranSlay · Right-click to untuck"
+                  : "Open TranSlay (drag vertically · right-click to tuck)"
+            }
           >
-            <Minus size={14} />
-          </button>
-          <button 
-            type="button" 
-            className="control-btn" 
-            onClick={() => {
-              if (window.electron) window.electron.maximizeApp();
-            }} 
-            title="Maximize / Restore"
-          >
-            <Square size={12} />
-          </button>
-          <button 
-            type="button" 
-            className="control-btn" 
-            onClick={() => {
-              if (window.electron) window.electron.hideApp();
-            }} 
-            title="Close to Tray"
-          >
-            <X size={14} />
-          </button>
-          <button 
-            type="button" 
-            className="control-btn close-btn-window" 
-            onClick={() => {
-              if (window.electron) window.electron.closeApp(); // Completely close app
-            }} 
-            title="Quit Application"
-          >
-            <LogOut size={14} />
-          </button>
-        </div>
-      </div>
-
-      {/* Palette Body */}
-      <div className="palette-body">
-        {/* Left Input Panel */}
-        <div className="panel-left">
-          <textarea
-            ref={inputRef}
-            className="textarea-field"
-            placeholder="Enter text..."
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-          />
-          <div className="panel-footer">
-            <button 
-              className="tts-btn" 
-              onClick={() => speakText(inputText, sourceLang)} 
-              disabled={!inputText}
-              title="Listen input text"
-            >
-              <Volume2 size={18} />
-            </button>
-            <span className="character-count">{inputText.length} chars</span>
-          </div>
-        </div>
-
-        {/* Right Output Panel */}
-        <div className="panel-right">
-          {status === "error" ? (
-            <div style={{ display: 'flex', gap: '8px', color: '#ef4444', fontSize: '0.95rem', lineHeight: '1.5' }}>
-              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <div>{errorMessage}</div>
+            <div className="mascot-avatar-btn" role="button" tabIndex={0}>
+              <img
+                src={BOT_IMAGE_SRC}
+                alt="TranSlay Robot Mascot"
+                className="mascot-avatar-img"
+                draggable={false}
+              />
             </div>
-          ) : (
-            <textarea
-              className="textarea-field"
-              placeholder="Translation"
-              value={translatedText}
-              readOnly
-            />
-          )}
-          <div className="panel-footer">
-            <button 
-              className="tts-btn" 
-              onClick={() => speakText(translatedText, targetLang)} 
-              disabled={!translatedText || status === "error"}
-              title="Listen translation"
-            >
-              <Volume2 size={18} />
-            </button>
-            {translatedText && (
-              <button className="tts-btn" onClick={copyTranslation} title="Copy translation">
-                <Copy size={18} />
+
+            {!isExpanded && (
+              <button
+                type="button"
+                data-no-drag="true"
+                className="peek-toggle-btn"
+                onClick={togglePeekMode}
+                title={isPeeking ? "Show mascot tab" : "Tuck to screen edge"}
+                aria-label={isPeeking ? "Show mascot tab" : "Tuck to screen edge"}
+              >
+                <PeekChevron size={12} />
               </button>
             )}
           </div>
         </div>
       </div>
-
-      {/* Palette Footer */}
-      {footerMode !== "hidden" && (
-        <div className={`palette-footer ${footerMode === "hover" ? "footer-hover-mode" : ""}`}>
-          <div className="footer-left">
-            <span className={`status-indicator status-${status}`} />
-            <Sparkles size={14} />
-            <span>AuraTranslate{provider !== "google" ? ` (${provider === "appsScript" ? "Apps Script" : "Gemini"})` : ""}</span>
-          </div>
-          <div className="footer-right">
-            <div className="shortcut-item">
-              {renderKeycaps(shortcuts.copy)}
-              <span>Copy Translation</span>
-            </div>
-            <span style={{ color: 'var(--text-muted)' }}>|</span>
-            <div className="shortcut-item">
-              <span className="key-cap">Ctrl</span>
-              <span className="key-cap">K</span>
-              <span>Actions</span>
-            </div>
-            <span style={{ color: 'var(--text-muted)' }}>|</span>
-            <button className="settings-btn" onClick={() => setIsSettingsOpen(true)} title="Settings">
-              <Settings size={16} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Settings Modal Overlay */}
-      {isSettingsOpen && (
-        <div className="modal-overlay">
-          <form className="modal-content" onSubmit={saveSettings}>
-            <div className="modal-header">
-              <h3>AuraTranslate Settings</h3>
-              <button type="button" className="close-btn" onClick={closeSettingsModal}>
-                <X size={18} />
-              </button>
-            </div>
-            
-            {/* Tabs Selector */}
-            <div style={{ padding: '0 24px' }}>
-              <div className="settings-tabs">
-                <button 
-                  type="button"
-                  className={`settings-tab-btn ${settingsTab === "general" ? "active" : ""}`}
-                  onClick={() => setSettingsTab("general")}
-                >
-                  <Sliders size={14} />
-                  <span>General</span>
-                </button>
-                <button 
-                  type="button"
-                  className={`settings-tab-btn ${settingsTab === "shortcuts" ? "active" : ""}`}
-                  onClick={() => setSettingsTab("shortcuts")}
-                >
-                  <Keyboard size={14} />
-                  <span>Shortcuts</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="modal-body" style={{ paddingTop: 0 }}>
-              {settingsTab === "general" ? (
-                <>
-                  <div className="form-row">
-                    <div className="form-group">
-                      <label>App Theme</label>
-                      <select 
-                        className="form-control"
-                        value={tempTheme}
-                        onChange={(e) => setTempTheme(e.target.value)}
-                      >
-                        <option value="dark">Dark Theme</option>
-                        <option value="light">Light Theme</option>
-                        <option value="glass">macOS Frosted Glass</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label>Background Opacity ({Math.round(tempOpacity * 100)}%)</label>
-                      <input 
-                        type="range"
-                        min="0.10"
-                        max="1.00"
-                        step="0.05"
-                        className="form-control"
-                        style={{ padding: '4px', height: '36px', cursor: 'pointer' }}
-                        value={tempOpacity}
-                        onChange={(e) => setTempOpacity(parseFloat(e.target.value))}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="form-group">
-                    <label>Footer Visibility</label>
-                    <select 
-                      className="form-control"
-                      value={tempFooterMode}
-                      onChange={(e) => setTempFooterMode(e.target.value)}
-                    >
-                      <option value="fixed">Always Visible (Fixed)</option>
-                      <option value="hover">Appear on Mouse Hover</option>
-                      <option value="hidden">Always Hidden (Disappear)</option>
-                    </select>
-                  </div>
-
-                  <div className="form-group">
-                    <label>Translation Provider</label>
-                    <select 
-                      className="form-control"
-                      value={provider}
-                      onChange={(e) => setProvider(e.target.value)}
-                    >
-                      <option value="google">Google Translate (Free Web API)</option>
-                      <option value="appsScript">Google Apps Script (Custom URL)</option>
-                      <option value="gemini">Gemini API (Premium AI)</option>
-                    </select>
-                  </div>
-
-                  {provider === "appsScript" && (
-                    <div className="form-group">
-                      <label>Google Apps Script Web App URL</label>
-                      <input 
-                        type="url"
-                        className="form-control"
-                        placeholder="https://script.google.com/macros/s/.../exec"
-                        value={tempAppsScriptUrl}
-                        onChange={(e) => setTempAppsScriptUrl(e.target.value)}
-                        required={provider === "appsScript"}
-                      />
-                    </div>
-                  )}
-
-                  {provider === "gemini" && (
-                    <div className="form-group">
-                      <label>Gemini API Key</label>
-                      <input 
-                        type="password"
-                        className="form-control"
-                        placeholder="AIzaSy..."
-                        value={tempGeminiKey}
-                        onChange={(e) => setTempGeminiKey(e.target.value)}
-                        required={provider === "gemini"}
-                      />
-                    </div>
-                  )}
-
-                  <div className="form-row">
-                    <div className="form-group">
-                      <label>Default Source Language</label>
-                      <select 
-                        className="form-control"
-                        value={sourceLang}
-                        onChange={(e) => setSourceLang(e.target.value)}
-                      >
-                        {Object.entries(LANGUAGE_MAP).map(([code, name]) => (
-                          <option key={code} value={code}>{name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="form-group">
-                      <label>Default Target Language</label>
-                      <select 
-                        className="form-control"
-                        value={targetLang}
-                        onChange={(e) => setTargetLang(e.target.value)}
-                      >
-                        {Object.entries(LANGUAGE_MAP).map(([code, name]) => {
-                          if (code === "auto") return null;
-                          return <option key={code} value={code}>{name}</option>;
-                        })}
-                      </select>
-                    </div>
-                  </div>
-
-                  {window.electron && (
-                    <>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '8px' }}>
-                        <input 
-                          type="checkbox" 
-                          id="startup-checkbox"
-                          checked={tempOpenAtStartup}
-                          onChange={(e) => setTempOpenAtStartup(e.target.checked)}
-                          style={{ cursor: 'pointer', width: '16px', height: '16px' }}
-                        />
-                        <label htmlFor="startup-checkbox" style={{ fontSize: '0.88rem', cursor: 'pointer', userSelect: 'none' }}>
-                          Launch application automatically when Windows starts up
-                        </label>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '12px' }}>
-                        <input 
-                          type="checkbox" 
-                          id="blur-checkbox"
-                          checked={tempHideOnBlur}
-                          onChange={(e) => setTempHideOnBlur(e.target.checked)}
-                          style={{ cursor: 'pointer', width: '16px', height: '16px' }}
-                        />
-                        <label htmlFor="blur-checkbox" style={{ fontSize: '0.88rem', cursor: 'pointer', userSelect: 'none' }}>
-                          Hide application when clicking outside (deactivating this shows the app in taskbar)
-                        </label>
-                      </div>
-                    </>
-                  )}
-                </>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '8px' }}>
-                    Click in any box below and press your desired key combination to record a shortcut.
-                  </div>
-
-                  {window.electron && (
-                    <div className="form-group">
-                      <label>Global Show/Hide App Hotkey (Desktop wrapper only)</label>
-                      <input 
-                        type="text"
-                        readOnly
-                        className="shortcut-recorder-input"
-                        placeholder="None"
-                        value={recordingAction === "globalToggle" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.globalToggle)}
-                        onKeyDown={(e) => handleRecordKeyDown(e, "globalToggle")}
-                        onKeyUp={(e) => handleRecordKeyUp(e, "globalToggle")}
-                        onFocus={() => startRecording("globalToggle")}
-                      />
-                    </div>
-                  )}
- 
-                  <div className="form-row">
-                    <div className="form-group">
-                      <label>Copy Translation</label>
-                      <input 
-                        type="text"
-                        readOnly
-                        className="shortcut-recorder-input"
-                        placeholder="None"
-                        value={recordingAction === "copy" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.copy)}
-                        onKeyDown={(e) => handleRecordKeyDown(e, "copy")}
-                        onKeyUp={(e) => handleRecordKeyUp(e, "copy")}
-                        onFocus={() => startRecording("copy")}
-                      />
-                    </div>
- 
-                    <div className="form-group">
-                      <label>Swap Languages</label>
-                      <input 
-                        type="text"
-                        readOnly
-                        className="shortcut-recorder-input"
-                        placeholder="None"
-                        value={recordingAction === "swap" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.swap)}
-                        onKeyDown={(e) => handleRecordKeyDown(e, "swap")}
-                        onKeyUp={(e) => handleRecordKeyUp(e, "swap")}
-                        onFocus={() => startRecording("swap")}
-                      />
-                    </div>
-                  </div>
- 
-                  <div className="form-row">
-                    <div className="form-group">
-                      <label>Speak Source Text</label>
-                      <input 
-                        type="text"
-                        readOnly
-                        className="shortcut-recorder-input"
-                        placeholder="None"
-                        value={recordingAction === "speakInput" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.speakInput)}
-                        onKeyDown={(e) => handleRecordKeyDown(e, "speakInput")}
-                        onKeyUp={(e) => handleRecordKeyUp(e, "speakInput")}
-                        onFocus={() => startRecording("speakInput")}
-                      />
-                    </div>
- 
-                    <div className="form-group">
-                      <label>Speak Translation</label>
-                      <input 
-                        type="text"
-                        readOnly
-                        className="shortcut-recorder-input"
-                        placeholder="None"
-                        value={recordingAction === "speakTranslation" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.speakTranslation)}
-                        onKeyDown={(e) => handleRecordKeyDown(e, "speakTranslation")}
-                        onKeyUp={(e) => handleRecordKeyUp(e, "speakTranslation")}
-                        onFocus={() => startRecording("speakTranslation")}
-                      />
-                    </div>
-                  </div>
- 
-                  <div className="form-group">
-                    <label>Clear Text</label>
-                    <input 
-                      type="text"
-                      readOnly
-                      className="shortcut-recorder-input"
-                      placeholder="None"
-                      value={recordingAction === "clear" ? recordingShortcutText : formatShortcutDisplay(tempShortcuts.clear)}
-                      onKeyDown={(e) => handleRecordKeyDown(e, "clear")}
-                      onKeyUp={(e) => handleRecordKeyUp(e, "clear")}
-                      onFocus={() => startRecording("clear")}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="btn btn-secondary" onClick={closeSettingsModal}>Cancel</button>
-              <button type="submit" className="btn btn-primary">Save Settings</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* First-Time Welcome Tip Modal */}
-      {showWelcomeTip && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '440px' }}>
-            <div className="modal-header">
-              <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Sparkles size={18} style={{ color: 'var(--accent)' }} />
-                Welcome to AuraTranslate!
-              </h3>
-            </div>
-            <div className="modal-body" style={{ fontSize: '0.92rem', lineHeight: '1.6', color: 'var(--text-secondary)' }}>
-              <p style={{ marginBottom: '12px' }}>
-                To keep the interface clean, the status bar footer is <strong>hidden by default</strong>.
-              </p>
-              <p style={{ marginBottom: '12px' }}>
-                Simply <strong>hover your mouse over the bottom border</strong> of the window to reveal the footer where you can view active shortcuts and open <strong>Settings</strong> (or press <strong>Ctrl + ,</strong>).
-              </p>
-              <p>
-                If you prefer the footer to always be visible, you can change the <strong>Footer Visibility</strong> setting inside the Settings menu.
-              </p>
-            </div>
-            <div className="modal-footer" style={{ padding: '12px 24px' }}>
-              <button 
-                type="button" 
-                className="btn btn-primary" 
-                style={{ width: '100%' }}
-                onClick={closeWelcomeTip}
-              >
-                Got it, thanks!
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Action Menu Overlay (Ctrl + K) */}
-      {isMenuOpen && (
-        <div className="modal-overlay" onClick={() => setIsMenuOpen(false)}>
-          <div className="menu-content" onClick={(e) => e.stopPropagation()}>
-            <div className="menu-search-wrapper">
-              <Search size={18} />
-              <input 
-                ref={menuSearchRef}
-                className="menu-search-input"
-                placeholder="Search command actions..."
-                value={menuQuery}
-                onChange={(e) => {
-                  setMenuQuery(e.target.value);
-                  setMenuSelectedIndex(0);
-                }}
-                onKeyDown={handleMenuKeyDown}
-              />
-            </div>
-            <div className="menu-list">
-              {filteredMenuItems.map((item, index) => {
-                const Icon = item.icon;
-                const active = index === menuSelectedIndex;
-                return (
-                  <div 
-                    key={item.id}
-                    className={`menu-item ${active ? "active" : ""}`}
-                    onMouseEnter={() => setMenuSelectedIndex(index)}
-                    onClick={item.action}
-                  >
-                    <div className="menu-item-info">
-                      <Icon size={16} />
-                      <span className="menu-item-title">{item.title}</span>
-                    </div>
-                    <div className="menu-item-shortcut">
-                      {item.shortcut}
-                      {active && (
-                        <span className="key-cap" style={{ background: 'var(--accent)', color: '#fff' }}>
-                          <CornerDownLeft size={10} />
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-              {filteredMenuItems.length === 0 && (
-                <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                  No actions found matching "{menuQuery}"
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

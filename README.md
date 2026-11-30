@@ -1,62 +1,90 @@
-# AuraTranslate
-<img width="1011" height="598" alt="file-ea9a0005490dd8f204709afe538c34ea" src="https://github.com/user-attachments/assets/4ab35d1a-796e-4160-b9a2-f096a88b210d" />
+<div align="center">
+  <img src="./public/translays-bot.png" alt="TranSlay Mascot" width="96" />
+  <h1>TranSlay</h1>
+  <p><strong>A lightweight, zero-cost, floating desktop sidebar translation assistant built with Electron, React, and Vite.</strong></p>
+</div>
 
-A sleek, premium command-palette style desktop translator built with Electron, React, and Vite. Designed for speed, convenience, and customizability.
+---
 
-## Features
+## Overview
 
-- **Command Palette Layout**: Lightweight, borderless translucent interface that stays out of your way.
-- **Global Toggle Hotkey**: Show or hide the app instantly using a custom keyboard shortcut (defaults to `Ctrl+Shift+Space`).
-- **Flexible Status Footer**:
-  - Automatically collapses and hides. Hover your mouse over the bottom window border to reveal it.
-  - Quick access to active shortcuts, settings, and status indicators.
-  - Can be toggled to fixed visibility or hidden entirely in Settings.
-- **Multiple Translation Providers**:
-  - **Google Translate**: Built-in free web translation (default, keyless).
-  - **Google Apps Script**: Connect to your own Google Apps Script deployment URL.
-  - **Gemini API**: Harness Google's Gemini models for premium AI translations.
-- **Premium Themes**: Choose between Dark, Light, and macOS Frosted Glass styling with dynamic border colors.
-- **Text-to-Speech (TTS)**: Listen to both the source text and the translated output.
-- **Convenient Controls**: Customize window behavior, hide-on-blur (clicking outside), and toggle automatically launching on Windows startup.
+**TranSlay** stays docked cleanly on the edge of your screen as a compact robot mascot tab and smoothly slides open into a minimalist dark monochrome chat-style translation sidebar whenever you need it—without interrupting your workflow in editors, browsers, or documents.
+
+## Key Features
+
+- **Connected Floating Side-Dock & Mascot Tab**
+  - Docks flush to the right (or left) screen edge (`alwaysOnTop` at `screen-saver` level) with the **TranSlay** robot mascot.
+  - **Interactive Hover & Click Reactions:** Hovering slides the tab outward with a warm amber glow and a subtle bounce/tilt animation; clicking the mascot directly opens or collapses the translation sidebar.
+  - **Edge Peek / Hide Mode:** Click the edge chevron, double-click, or right-click the collapsed tab to tuck it neatly onto the screen edge so it never blocks desktop content.
+  - **Vertical Dragging:** Drag the mascot tab along the `Y`-axis to position it at any height on your screen edge.
+  - **Desktop Click-Through:** Uses Electron `setIgnoreMouseEvents(true, { forward: true })` on transparent areas when collapsed so clicks pass straight through to underlying windows.
+- **Minimalist Monochrome Chat UI**
+  - High-contrast dark charcoal palette (`#141414`, `#1C1C1E`, `#2C2C2E`, `#F5F5F7`) with a `380 × 540` slide-out sidebar card.
+  - Scrollable translation history feed with soft user source bubbles and structured translated outputs.
+  - Full bidirectional **Arabic (RTL) & English (LTR)** rendering (`dir="auto"` and `unicode-bidi: plaintext`).
+  - One-click **Copy** and **Text-to-Speech (Listen)** on every translated message.
+- **Zero-Cost Translation Engines**
+  - **Google Translate (Default):** Free, keyless web endpoint out of the box.
+  - **Google Apps Script:** Connect your own custom Apps Script deployment URL.
+  - **Gemini API:** Optional bring-your-own free-tier Gemini API key.
+- **Clipboard Auto-Capture & System Tray**
+  - Global hotkey toggle (`Alt+Space` with automatic `Ctrl+Shift+Space` fallback, customizable in Settings) that can pre-fill or auto-translate selected/copied clipboard text.
+  - System tray menu for quick Expand/Collapse, Show/Hide, Dock Side toggle (Right ↔ Left), and Quit.
 
 ## Keyboard Shortcuts
 
-- **Ctrl + K**: Open the action command menu.
-- **Ctrl + ,**: Open Settings.
-- **Ctrl + Enter**: Copy translation to clipboard.
-- **Alt + S**: Swap languages.
-- **Alt + I**: Listen to source text.
-- **Alt + O**: Listen to translated output.
-- **Escape**: Clear input text / Close panels.
+| Shortcut | Action |
+| --- | --- |
+| `Alt + Space` / `Ctrl + Shift + Space` | Global expand / collapse toggle |
+| `Enter` | Translate message |
+| `Shift + Enter` | Insert new line |
+| `Esc` | Close active modal/dropdown or collapse sidebar |
+| `Ctrl + K` | Open quick command actions |
+| `Ctrl + ,` | Open Settings |
 
-## Setup & Development
+## Getting Started
+
+### Prerequisites
+
+- **Node.js** `22+` (or `24+` / `26+`) and **npm**
 
 ### Installation
 
-Clone the repository and install dependencies:
-
 ```bash
+git clone https://github.com/manafkemo/TranSlay.git
+cd TranSlay
 npm install
 ```
 
-### Run Locally (Development)
-
-To launch the app in development mode with hot-reloading:
+### Run in Development
 
 ```bash
 npm run dev
 ```
 
-### Build & Package Standalone App
+This starts the Vite dev server on `http://localhost:5173` and launches the Electron floating widget.
 
-To build the client assets and compile the standalone Windows portable executable:
+### Lint & Production Build
+
+```bash
+npm run lint
+npm run build
+```
+
+### Package Standalone App
 
 ```bash
 npm run package
 ```
 
-The output will be written to the `dist/` directory as a compact standalone executable (approx. 90MB) that launches instantly.
+Outputs the packaged build into `dist/`.
+
+## Tech Stack
+
+- **Desktop Shell:** Electron
+- **Frontend:** React 19, Vite, Lucide Icons
+- **Translation Providers:** Free Google Translate web endpoint, Google Apps Script, Google Gemini API
 
 ## License
 
-MIT License.
+MIT License

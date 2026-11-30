@@ -33,17 +33,21 @@ export async function detectLanguage(text) {
 }
 
 export async function translateWithGoogle(text, source, target) {
-  if (!text || text.trim() === "") return "";
+  const { text: translated } = await translateWithGoogleDetailed(text, source, target);
+  return translated;
+}
+
+export async function translateWithGoogleDetailed(text, source, target) {
+  if (!text || text.trim() === "") return { text: "", detectedLang: source };
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${source}&tl=${target}&dt=t&q=${encodeURIComponent(text)}`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Google Translate error: ${res.statusText}`);
   const data = await res.json();
-  
+
   // Parse response which can have multiple segments for paragraphs
-  if (data && data[0]) {
-    return data[0].map(item => item[0]).join("");
-  }
-  return "";
+  const translated = data && data[0] ? data[0].map((item) => item[0]).join("") : "";
+  const detectedLang = data && data[2] ? data[2] : source;
+  return { text: translated, detectedLang };
 }
 
 export async function translateWithAppsScript(text, source, target, scriptUrl) {

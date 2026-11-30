@@ -1,45 +1,188 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, dialog } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  globalShortcut,
+  Tray,
+  Menu,
+  nativeImage,
+  dialog,
+  screen,
+  clipboard
+} = require("electron");
 const path = require("path");
 const fs = require("fs");
 
-let win;
-let tray;
-let currentShortcut = "Control+Shift+Space";
-let hideOnBlur = true;
-let justShown = false;
+let win = null;
+let tray = null;
+let currentShortcut = "Alt+Space";
+let isExpanded = true;
+let collapseOnBlur = false;
+let justExpandedAt = 0;
+let windowDragStartY = 0;
 
-// Window state management
-const configPath = path.join(app.getPath("userData"), "window-state.json");
-let windowState = { width: 900, height: 560 };
+// Fixed transparent overlay dimensions hosting:
+// 380x540 chat card + connected 56px side tab + shadow margin
+const OVERLAY_WIDTH = 456;
+const OVERLAY_HEIGHT = 572;
 
-function loadWindowState() {
+const configPath = path.join(app.getPath("userData"), "dock-state.json");
+let dockState = {
+  dockSide: "right",
+  overlayY: null
+};
+
+function loadDockState() {
   try {
     if (fs.existsSync(configPath)) {
-      windowState = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      dockState = {
+        dockSide: parsed.dockSide === "left" ? "left" : "right",
+        overlayY: typeof parsed.overlayY === "number" ? parsed.overlayY : null
+      };
     }
   } catch (e) {
-    console.error("Failed to load window state", e);
+    console.error("Failed to load dock state:", e);
   }
 }
 
-function saveWindowState() {
+function saveDockState() {
   try {
-    fs.writeFileSync(configPath, JSON.stringify(windowState), "utf8");
+    fs.writeFileSync(configPath, JSON.stringify(dockState), "utf8");
   } catch (e) {
-    console.error("Failed to save window state", e);
+    console.error("Failed to save dock state:", e);
   }
 }
 
-function showWindow() {
-  if (!win) return;
-  justShown = true;
-  if (win.isMinimized()) win.restore();
-  win.show();
+function getWorkArea() {
+  return screen.getPrimaryDisplay().workArea;
+}
+
+function getOverlayDimensions() {
+  const workArea = getWorkArea();
+  return {
+    width: Math.min(OVERLAY_WIDTH, workArea.width),
+    height: Math.min(OVERLAY_HEIGHT, workArea.height)
+  };
+}
+
+function clampOverlayY(y, height, workArea) {
+  const minY = workArea.y;
+  const maxY = Math.max(minY, workArea.y + workArea.height - height);
+  return Math.min(maxY, Math.max(minY, Math.round(y)));
+}
+
+function getOverlayBounds() {
+  const workArea = getWorkArea();
+  const { width, height } = getOverlayDimensions();
+  const x =
+    dockState.dockSide === "left"
+      ? workArea.x
+      : workArea.x + workArea.width - width;
+
+  const defaultY = workArea.y + (workArea.height - height) / 2;
+  const y = clampOverlayY(
+    dockState.overlayY !== null ? dockState.overlayY : defaultY,
+    height,
+    workArea
+  );
+
+  return { x, y, width, height };
+}
+
+function applyAlwaysOnTop() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.setAlwaysOnTop(true, "screen-saver");
+    if (typeof win.setVisibleOnAllWorkspaces === "function") {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+  } catch (e) {
+    console.error("Failed to apply always-on-top level:", e);
+  }
+}
+
+function syncMouseIgnore(ignore) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (ignore) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      win.setIgnoreMouseEvents(false);
+    }
+  } catch (e) {
+    console.error("Failed to update ignoreMouseEvents:", e);
+  }
+}
+
+function readCapturedClipboard() {
+  try {
+    let text = "";
+    if (process.platform === "linux") {
+      text = clipboard.readText("selection") || "";
+    }
+    if (!text.trim()) {
+      text = clipboard.readText() || "";
+    }
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.length > 5000) return "";
+    return trimmed;
+  } catch (e) {
+    console.error("Clipboard read failed:", e);
+    return "";
+  }
+}
+
+function sendDockState(extra = {}) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send("dock-state", {
+    isExpanded,
+    dockSide: dockState.dockSide,
+    ...extra
+  });
+}
+
+function expandWidget({ fromHotkey = false } = {}) {
+  if (!win || win.isDestroyed()) return;
+  isExpanded = true;
+  justExpandedAt = Date.now();
+
+  syncMouseIgnore(false);
+  applyAlwaysOnTop();
+  if (!win.isVisible()) {
+    win.show();
+  }
   win.focus();
+
+  const capturedText = fromHotkey ? readCapturedClipboard() : "";
+  sendDockState({ capturedText, fromHotkey });
   win.webContents.send("focus-input");
-  setTimeout(() => {
-    justShown = false;
-  }, 300);
+  refreshTrayMenu();
+}
+
+function collapseWidget() {
+  if (!win || win.isDestroyed()) return;
+  isExpanded = false;
+
+  sendDockState();
+  syncMouseIgnore(true);
+  // Return keyboard focus to the underlying app (Notepad, browser, etc.)
+  if (win.isFocused()) {
+    win.blur();
+  }
+  refreshTrayMenu();
+}
+
+function toggleDockSide() {
+  dockState.dockSide = dockState.dockSide === "right" ? "left" : "right";
+  saveDockState();
+
+  if (win && !win.isDestroyed()) {
+    win.setBounds(getOverlayBounds(), false);
+    applyAlwaysOnTop();
+    sendDockState();
+  }
+  refreshTrayMenu();
 }
 
 // Single Instance Lock
@@ -47,36 +190,39 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on("second-instance", (event, commandLine, workingDirectory) => {
+  app.on("second-instance", () => {
     if (win) {
-      showWindow();
+      expandWidget({ fromHotkey: false });
       dialog.showMessageBox(win, {
         type: "info",
-        title: "AuraTranslate",
-        message: "AuraTranslate is already running in the background.",
-        detail: "Use your hotkey or click the system tray icon to open it."
+        title: "TranSlay",
+        message: "TranSlay is already running.",
+        detail: "Use your global hotkey or click the floating robot tab / system tray icon."
       });
     }
   });
 }
 
 function createWindow() {
-  loadWindowState();
+  loadDockState();
+  const initialBounds = getOverlayBounds();
 
   win = new BrowserWindow({
-    width: windowState.width,
-    height: windowState.height,
-    minWidth: 700,
-    minHeight: 400,
-    maxWidth: 1600,
-    maxHeight: 1200,
+    title: "TranSlay",
+    x: initialBounds.x,
+    y: initialBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
-    resizable: true,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
     show: false,
-    skipTaskbar: true, // Hide on Blur defaults to true, so we skip taskbar on start
-    alwaysOnTop: true, // Keep it floating like a true command palette
+    skipTaskbar: false,
+    alwaysOnTop: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -84,12 +230,8 @@ function createWindow() {
     }
   });
 
-  // Center window on screen if no state was saved yet
-  if (!fs.existsSync(configPath)) {
-    win.center();
-  }
+  applyAlwaysOnTop();
 
-  // Load app (Dev vs Production)
   if (process.env.NODE_ENV === "development" || !app.isPackaged) {
     win.loadURL("http://localhost:5173");
   } else {
@@ -97,77 +239,77 @@ function createWindow() {
   }
 
   win.once("ready-to-show", () => {
-    showWindow();
-    if (process.platform === "win32" && typeof win.setBorderColor === "function") {
-      win.setBorderColor("#16161a"); // Initial dark theme border
+    applyAlwaysOnTop();
+    syncMouseIgnore(!isExpanded);
+    win.show();
+    if (isExpanded) {
+      win.focus();
+      win.webContents.send("focus-input");
     }
+    sendDockState();
   });
 
-  // Save state on resize
-  win.on("resize", () => {
-    if (win && !win.isMaximized() && !win.isMinimized()) {
-      const [width, height] = win.getSize();
-      windowState.width = width;
-      windowState.height = height;
-      saveWindowState();
-    }
-  });
-
-  // Hide window when it loses focus (blur) - Raycast behavior
   win.on("blur", () => {
-    if (justShown) return;
-    if (win && !win.isMinimized() && !win.webContents.isDevToolsOpened() && hideOnBlur) {
-      win.hide();
+    if (!win || win.isDestroyed()) return;
+    if (Date.now() - justExpandedAt < 300) return;
+    if (collapseOnBlur && isExpanded && !win.webContents.isDevToolsOpened()) {
+      collapseWidget();
     }
   });
 
-  // Ensure window is shown in taskbar when minimized, and skipped otherwise based on hideOnBlur
-  win.on("minimize", () => {
-    if (win) win.setSkipTaskbar(false);
-  });
-
-  win.on("restore", () => {
-    if (win) win.setSkipTaskbar(!hideOnBlur);
-  });
-
-  win.on("focus", () => {
-    if (win) win.setSkipTaskbar(!hideOnBlur);
-  });
-
-  // Prevent window close from quitting the app (stay in background)
+  // Closing the window collapses back to the edge mascot tab instead of quitting
   win.on("close", (e) => {
     if (!app.isQuiting) {
       e.preventDefault();
-      win.hide();
+      collapseWidget();
+      return false;
     }
-    return false;
+    return true;
   });
+
+  win.on("show", () => refreshTrayMenu());
+  win.on("hide", () => refreshTrayMenu());
 }
 
-function createTray() {
-  // Simple base64 PNG representing a small translation speech bubble icon
-  const icon = nativeImage.createFromDataURL(
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAh5JREFUeNpsU01rE1EUvfe9mczEJE2bphFr2lQRTItWsGBWduNGKyIoCIoK/gA3gqBLceFG3YgbV34IKCoqCDoWhC4siGsRglJtUzVpGpvMTGbmvXfuTCalHzw4nHnv3nvOfS8hyzLkX5442n01gZ2NAsIwhK6r8H0fvu/DdV0IIaCqKiRJAuK2+fF6456E/P5WcTeb0aEoCgzDQBQE0FqjtQatNXhnYBgGZFmG4zhgM10c+5409W+bT/bW+m/P6+r7eYlCCo7jgDEGm816v6W1hqZpEEUB3/40j50mHyyXG/fW1wQe5Kfw6UvjO1zP3uK4DlmWwRiDpmkwDAOGYYDnefDeEASBEP6wD/Lz23W+t5Kfl8ikNPA8D7quQ5IkSJKEOI5BqN5DURRIkoRutzM4wXq6X/7l4u0M5fI52LaNYrEIz/PgOA6y2SycVgvdbheEkJ2o5fTfH5Q/FEnK5TKKxSIcx0G1WoVpmjBNExzHwXXdC0p9eL/e/ZklybIElmXBsixIkoRyuQzbtsEYg6ZpEEUBpmmiaZoQWqP39MefN6K93N/h2x/m0TRN+L4P3/chSRJc172g1PuPx1uN5iWSwO8d37422kIIg9YaWmsIIXifgRACPp8D/gH74mD821mSpNlswjAMKIoC/pY/N/2H96s9wUf/q/P3z91EEnPZDEzTvD8a2I+zV/vj3/6YvwIMAO5X6F/qBPhCAAAAAElFTkSuQmCC"
-  );
-
-  tray = new Tray(icon);
+function refreshTrayMenu() {
+  if (!tray) return;
+  const visible = win && !win.isDestroyed() ? win.isVisible() : false;
+  const sideLabel = dockState.dockSide === "right" ? "Right" : "Left";
+  const nextSideLabel = dockState.dockSide === "right" ? "Left" : "Right";
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: "Show AuraTranslate",
+      label: isExpanded && visible ? "Collapse to Mascot Tab" : "Expand TranSlay Sidebar",
       click: () => {
-        showWindow();
+        if (isExpanded && visible) {
+          collapseWidget();
+        } else {
+          expandWidget({ fromHotkey: false });
+        }
       }
     },
     {
-      label: "Hide to Tray",
+      label: visible ? "Hide Widget" : "Show Widget",
       click: () => {
-        if (win) win.hide();
+        if (!win || win.isDestroyed()) return;
+        if (win.isVisible()) {
+          win.hide();
+        } else {
+          win.show();
+          applyAlwaysOnTop();
+          syncMouseIgnore(!isExpanded);
+        }
+      }
+    },
+    {
+      label: `Toggle Dock Side (${sideLabel} -> ${nextSideLabel})`,
+      click: () => {
+        toggleDockSide();
       }
     },
     { type: "separator" },
     {
-      label: "Quit AuraTranslate",
+      label: "Quit TranSlay",
       click: () => {
         app.isQuiting = true;
         app.quit();
@@ -175,17 +317,37 @@ function createTray() {
     }
   ]);
 
-  tray.setToolTip("AuraTranslate");
   tray.setContextMenu(contextMenu);
+}
+
+function createTray() {
+  const prodIconPath = path.join(__dirname, "dist", "translays-bot.png");
+  const devIconPath = path.join(__dirname, "public", "translays-bot.png");
+  const botIconPath = fs.existsSync(prodIconPath) ? prodIconPath : devIconPath;
+  let icon;
+  if (fs.existsSync(botIconPath)) {
+    icon = nativeImage.createFromPath(botIconPath).resize({ width: 16, height: 16 });
+  } else {
+    icon = nativeImage.createFromDataURL(
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQUlEQVR4nGNggIKFC5f9JwUzoAMREbH/pGAGZJtJ1QzDYJdQ3YCvX7/jxbQ3AJthZIfBqAFUMIA+KZHizERpdgYANQPC9D0zXEIAAAAASUVORK5CYII="
+    );
+  }
+
+  tray = new Tray(icon);
+  tray.setToolTip("TranSlay — Floating Translation Assistant");
+  refreshTrayMenu();
+
+  tray.on("click", () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isVisible() && isExpanded) {
+      collapseWidget();
+    } else {
+      expandWidget({ fromHotkey: false });
+    }
+  });
 
   tray.on("double-click", () => {
-    if (win) {
-      if (win.isVisible() && win.isFocused()) {
-        win.hide();
-      } else {
-        showWindow();
-      }
-    }
+    expandWidget({ fromHotkey: false });
   });
 }
 
@@ -195,18 +357,16 @@ function registerShortcut(shortcut) {
     if (currentShortcut) {
       globalShortcut.unregister(currentShortcut);
     }
-    
+
     currentShortcut = shortcut;
-    
     if (!shortcut) return true;
 
     const registered = globalShortcut.register(shortcut, () => {
-      if (win) {
-        if (win.isVisible() && win.isFocused()) {
-          win.hide();
-        } else {
-          showWindow();
-        }
+      if (!win || win.isDestroyed()) return;
+      if (!win.isVisible() || !isExpanded) {
+        expandWidget({ fromHotkey: true });
+      } else {
+        collapseWidget();
       }
     });
 
@@ -227,11 +387,22 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
 
-  // Register default shortcut initially
-  registerShortcut(currentShortcut);
+  if (!registerShortcut(currentShortcut)) {
+    // Fallback if OS blocks Alt+Space globally
+    registerShortcut("Control+Shift+Space");
+  }
+
+  screen.on("display-metrics-changed", () => {
+    if (!win || win.isDestroyed()) return;
+    win.setBounds(getOverlayBounds(), false);
+  });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    } else {
+      expandWidget({ fromHotkey: false });
+    }
   });
 });
 
@@ -245,14 +416,96 @@ app.on("window-all-closed", () => {
   }
 });
 
-// --- IPC Communication Handler ---
-ipcMain.handle("toggle-startup", (event, enabled) => {
+// --- IPC Handlers ---
+ipcMain.handle("get-dock-state", () => {
+  return {
+    isExpanded,
+    dockSide: dockState.dockSide
+  };
+});
+
+ipcMain.handle("set-expanded", (_event, nextExpanded) => {
+  if (!win || win.isDestroyed()) return { isExpanded, dockSide: dockState.dockSide };
+
+  isExpanded = Boolean(nextExpanded);
+
+  if (isExpanded) {
+    justExpandedAt = Date.now();
+    syncMouseIgnore(false);
+    applyAlwaysOnTop();
+    if (!win.isVisible()) win.show();
+    win.focus();
+    win.webContents.send("focus-input");
+  } else {
+    syncMouseIgnore(true);
+    if (win.isFocused()) win.blur();
+  }
+
+  refreshTrayMenu();
+  return {
+    isExpanded,
+    dockSide: dockState.dockSide
+  };
+});
+
+ipcMain.handle("set-dock-side", (_event, side) => {
+  const nextSide = side === "left" ? "left" : "right";
+  if (dockState.dockSide !== nextSide) {
+    dockState.dockSide = nextSide;
+    saveDockState();
+  }
+  if (win && !win.isDestroyed()) {
+    win.setBounds(getOverlayBounds(), false);
+    applyAlwaysOnTop();
+  }
+  refreshTrayMenu();
+  return {
+    isExpanded,
+    dockSide: dockState.dockSide
+  };
+});
+
+ipcMain.handle("set-collapse-on-blur", (_event, value) => {
+  collapseOnBlur = Boolean(value);
+  return true;
+});
+
+ipcMain.on("set-ignore-mouse-events", (_event, ignore, options) => {
+  if (!win || win.isDestroyed()) return;
+  if (isExpanded) {
+    // Keep interactive surfaces responsive while sidebar card is open
+    syncMouseIgnore(Boolean(ignore));
+  } else {
+    win.setIgnoreMouseEvents(Boolean(ignore), options || { forward: true });
+  }
+});
+
+ipcMain.on("pill-drag-start", () => {
+  if (!win || win.isDestroyed()) return;
+  const [, y] = win.getPosition();
+  windowDragStartY = y;
+});
+
+ipcMain.on("pill-drag-move", (_event, deltaY) => {
+  if (!win || win.isDestroyed()) return;
+  const workArea = getWorkArea();
+  const { height } = getOverlayDimensions();
+  const clampedY = clampOverlayY(windowDragStartY + Number(deltaY || 0), height, workArea);
+  const { x } = getOverlayBounds();
+  dockState.overlayY = clampedY;
+  win.setPosition(x, clampedY, false);
+});
+
+ipcMain.on("pill-drag-end", () => {
+  saveDockState();
+});
+
+ipcMain.handle("toggle-startup", (_event, enabled) => {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
       path: app.getPath("exe")
     });
-    console.log(`Startup status changed to: ${enabled}`);
     return true;
   } catch (err) {
     console.error("Failed to toggle startup status:", err);
@@ -262,8 +515,7 @@ ipcMain.handle("toggle-startup", (event, enabled) => {
 
 ipcMain.handle("get-startup-status", () => {
   try {
-    const settings = app.getLoginItemSettings();
-    return settings.openAtLogin;
+    return app.getLoginItemSettings().openAtLogin;
   } catch (err) {
     console.error("Failed to get startup status:", err);
     return false;
@@ -271,102 +523,57 @@ ipcMain.handle("get-startup-status", () => {
 });
 
 const keyMap = {
-  "Backquote": "`",
-  "Minus": "-",
-  "Equal": "=",
-  "BracketLeft": "[",
-  "BracketRight": "]",
-  "Backslash": "\\",
-  "Semicolon": ";",
-  "Quote": "'",
-  "Comma": ",",
-  "Period": ".",
-  "Slash": "/",
-  "ArrowUp": "Up",
-  "ArrowDown": "Down",
-  "ArrowLeft": "Left",
-  "ArrowRight": "Right",
-  "CapsLock": "Capslock",
-  "Escape": "Escape"
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  CapsLock: "Capslock",
+  Escape: "Escape"
 };
 
-ipcMain.handle("set-global-shortcut", (event, shortcut) => {
+ipcMain.handle("set-global-shortcut", (_event, shortcut) => {
   if (!shortcut) return false;
-  
-  let parts = shortcut.split("+").map(part => {
-    // Normalize modifier keys to standard Electron names (using 'Ctrl' is safest)
+
+  const parts = shortcut.split("+").map((part) => {
     if (part === "ControlLeft" || part === "ControlRight" || part === "Control") return "Ctrl";
     if (part === "AltLeft" || part === "AltRight" || part === "Alt") return "Alt";
     if (part === "ShiftLeft" || part === "ShiftRight" || part === "Shift") return "Shift";
     if (part === "MetaLeft" || part === "MetaRight" || part === "Meta" || part === "Super") return "Super";
-    
-    // Remove Key/Digit prefix for standard characters
+
     let cleanPart = part;
     if (cleanPart.startsWith("Key")) {
       cleanPart = cleanPart.substring(3);
     } else if (cleanPart.startsWith("Digit")) {
       cleanPart = cleanPart.substring(5);
     }
-    
-    // Translate browser physical codes to Electron accelerator characters
     return keyMap[cleanPart] || cleanPart;
   });
-  
-  let nativeShortcut = parts.join("+");
-  console.log(`Registering native global shortcut: ${nativeShortcut}`);
+
+  const nativeShortcut = parts.join("+");
   return registerShortcut(nativeShortcut);
 });
 
-ipcMain.handle("set-theme-border", (event, themeName) => {
-  if (win && typeof win.setBorderColor === "function") {
-    try {
-      if (themeName === "light") {
-        win.setBorderColor("#e4e4e7"); // Light grey
-      } else if (themeName === "glass") {
-        win.setBorderColor("#1f1f2e"); // Darker translucent
-      } else {
-        win.setBorderColor("#16161a"); // Dark theme
-      }
-      return true;
-    } catch (e) {
-      console.error("Failed to set border color:", e);
-    }
-  }
-  return false;
-});
+ipcMain.handle("get-global-shortcut", () => currentShortcut);
 
-ipcMain.handle("get-global-shortcut", () => {
-  return currentShortcut;
-});
-
-ipcMain.handle("set-hide-on-blur", (event, value) => {
-  hideOnBlur = value;
-  if (win) {
-    win.setSkipTaskbar(!hideOnBlur); // Hide from taskbar when hide-on-blur is enabled, show otherwise
+ipcMain.on("hide-app", () => {
+  if (win && !win.isDestroyed()) {
+    win.hide();
+    refreshTrayMenu();
   }
-  console.log(`Hide-on-blur set to: ${hideOnBlur}`);
-  return true;
 });
 
 ipcMain.on("close-app", () => {
   app.isQuiting = true;
   app.quit();
-});
-
-ipcMain.on("minimize-app", () => {
-  if (win) win.minimize();
-});
-
-ipcMain.on("hide-app", () => {
-  if (win) win.hide();
-});
-
-ipcMain.on("maximize-app", () => {
-  if (win) {
-    if (win.isMaximized()) {
-      win.unmaximize();
-    } else {
-      win.maximize();
-    }
-  }
 });

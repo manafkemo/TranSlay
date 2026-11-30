@@ -1,16 +1,30 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("electron", {
+  isElectron: true,
+  getDockState: () => ipcRenderer.invoke("get-dock-state"),
+  setExpanded: (expanded) => ipcRenderer.invoke("set-expanded", expanded),
+  setDockSide: (side) => ipcRenderer.invoke("set-dock-side", side),
+  setCollapseOnBlur: (enabled) => ipcRenderer.invoke("set-collapse-on-blur", enabled),
+  setIgnoreMouseEvents: (ignore, options) =>
+    ipcRenderer.send("set-ignore-mouse-events", ignore, options),
+  pillDragStart: () => ipcRenderer.send("pill-drag-start"),
+  pillDragMove: (deltaY) => ipcRenderer.send("pill-drag-move", deltaY),
+  pillDragEnd: () => ipcRenderer.send("pill-drag-end"),
   toggleStartup: (enabled) => ipcRenderer.invoke("toggle-startup", enabled),
   getStartupStatus: () => ipcRenderer.invoke("get-startup-status"),
   setGlobalShortcut: (shortcut) => ipcRenderer.invoke("set-global-shortcut", shortcut),
   getGlobalShortcut: () => ipcRenderer.invoke("get-global-shortcut"),
-  closeApp: () => ipcRenderer.send("close-app"),
-  minimizeApp: () => ipcRenderer.send("minimize-app"),
   hideApp: () => ipcRenderer.send("hide-app"),
-  maximizeApp: () => ipcRenderer.send("maximize-app"),
-  setHideOnBlur: (enabled) => ipcRenderer.invoke("set-hide-on-blur", enabled),
-  setThemeBorder: (theme) => ipcRenderer.invoke("set-theme-border", theme),
-  onFocusInput: (callback) => ipcRenderer.on("focus-input", () => callback()),
-  isElectron: true
+  closeApp: () => ipcRenderer.send("close-app"),
+  onDockStateChange: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("dock-state", handler);
+    return () => ipcRenderer.removeListener("dock-state", handler);
+  },
+  onFocusInput: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("focus-input", handler);
+    return () => ipcRenderer.removeListener("focus-input", handler);
+  }
 });

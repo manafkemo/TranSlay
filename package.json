@@ -1,7 +1,7 @@
 {
-  "name": "auratranslate",
+  "name": "translay",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "main": "main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"electron .\"",
@@ -12,8 +12,8 @@
     "preview": "vite preview"
   },
   "build": {
-    "appId": "com.antigravity.translator",
-    "productName": "AuraTranslate",
+    "appId": "com.translay.desktop",
+    "productName": "TranSlay",
     "win": {
       "target": "portable",
       "requestedExecutionLevel": "asInvoker",
