@@ -239,6 +239,7 @@ function createWindow() {
   }
 
   win.once("ready-to-show", () => {
+    win.setBounds(getOverlayBounds(), false);
     applyAlwaysOnTop();
     syncMouseIgnore(!isExpanded);
     win.show();

@@ -69,9 +69,7 @@ export default function App() {
   // --- Dock & Mascot Tab States ---
   const [isExpanded, setIsExpanded] = useState(true);
   const [dockSide, setDockSide] = useState("right");
-  const [isPeeking, setIsPeeking] = useState(
-    () => localStorage.getItem("translay_isPeeking") === "true"
-  );
+  const [isRevealed, setIsRevealed] = useState(false);
   const [isDraggingTab, setIsDraggingTab] = useState(false);
   const [isMascotReacting, setIsMascotReacting] = useState(false);
 
@@ -142,15 +140,15 @@ export default function App() {
   const feedEndRef = useRef(null);
   const dropdownRef = useRef(null);
   const menuSearchRef = useRef(null);
+  const tabColumnRef = useRef(null);
+  const hideTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const reactTimerRef = useRef(null);
   const lastIgnoreMouseRef = useRef(null);
   const tabDragRef = useRef({
     active: false,
-    startX: 0,
     startY: 0,
-    movedY: false,
-    movedX: false
+    movedY: false
   });
 
   const heldModifiersRef = useRef({
@@ -172,6 +170,7 @@ export default function App() {
   const autoCaptureRef = useRef(autoCaptureClipboard);
   const autoTranslateRef = useRef(autoTranslateClipboard);
   const isExpandedRef = useRef(isExpanded);
+  const isRevealedRef = useRef(isRevealed);
   const dockSideRef = useRef(dockSide);
 
   useEffect(() => {
@@ -183,6 +182,7 @@ export default function App() {
     autoCaptureRef.current = autoCaptureClipboard;
     autoTranslateRef.current = autoTranslateClipboard;
     isExpandedRef.current = isExpanded;
+    isRevealedRef.current = isRevealed;
     dockSideRef.current = dockSide;
   }, [
     provider,
@@ -193,6 +193,7 @@ export default function App() {
     autoCaptureClipboard,
     autoTranslateClipboard,
     isExpanded,
+    isRevealed,
     dockSide
   ]);
 
@@ -311,12 +312,42 @@ export default function App() {
     []
   );
 
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealTab = useCallback(() => {
+    clearHideTimer();
+    if (!isRevealedRef.current) {
+      setIsRevealed(true);
+      triggerMascotReaction();
+    }
+  }, [clearHideTimer, triggerMascotReaction]);
+
+  const scheduleHide = useCallback(() => {
+    clearHideTimer();
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      if (!isExpandedRef.current && !tabDragRef.current.active) {
+        setIsRevealed(false);
+        syncMousePassThrough(true);
+      }
+    }, 600);
+  }, [clearHideTimer, syncMousePassThrough]);
+
+  useEffect(() => {
+    return () => clearHideTimer();
+  }, [clearHideTimer]);
+
   // --- Expand / Collapse Sidebar ---
   const expandSidebar = useCallback(
     async ({ clearChatSession = false } = {}) => {
+      clearHideTimer();
       triggerMascotReaction();
-      setIsPeeking(false);
-      localStorage.setItem("translay_isPeeking", "false");
+      setIsRevealed(true);
       setIsExpanded(true);
       syncMousePassThrough(false);
 
@@ -332,20 +363,22 @@ export default function App() {
       }
       focusAndResizeInput();
     },
-    [focusAndResizeInput, syncMousePassThrough, triggerMascotReaction]
+    [clearHideTimer, focusAndResizeInput, syncMousePassThrough, triggerMascotReaction]
   );
 
   const collapseSidebar = useCallback(async () => {
+    clearHideTimer();
     triggerMascotReaction();
     setActiveDropdown(null);
     setIsSettingsOpen(false);
     setIsMenuOpen(false);
     setIsExpanded(false);
+    setIsRevealed(false);
     if (window.electron) {
       await window.electron.setExpanded(false);
       syncMousePassThrough(true);
     }
-  }, [syncMousePassThrough, triggerMascotReaction]);
+  }, [clearHideTimer, syncMousePassThrough, triggerMascotReaction]);
 
   const toggleSidebar = useCallback(() => {
     if (isExpandedRef.current) {
@@ -373,42 +406,75 @@ export default function App() {
     [expandSidebar, focusAndResizeInput, showToast]
   );
 
-  const togglePeekMode = useCallback((e) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    if (isExpandedRef.current) return;
-    setIsPeeking((prev) => {
-      const next = !prev;
-      localStorage.setItem("translay_isPeeking", String(next));
-      return next;
-    });
-  }, []);
-
-  // --- Electron Click-Through Hit Testing Across Exact Fused Silhouette ---
+  // --- Electron Click-Through & Auto-Hide Edge Peek Hit Testing ---
   useEffect(() => {
     if (!window.electron?.setIgnoreMouseEvents) return undefined;
 
     if (isSettingsOpen || isMenuOpen || activeDropdown || isDraggingTab) {
+      clearHideTimer();
       syncMousePassThrough(false);
       return undefined;
     }
 
     const handleMouseMove = (e) => {
       if (tabDragRef.current.active) {
+        clearHideTimer();
         syncMousePassThrough(false);
         return;
       }
-      const hitInteractive =
-        e.target instanceof Element &&
-        Boolean(e.target.closest("[data-interactive='true']"));
-      syncMousePassThrough(!hitInteractive);
+
+      if (isExpandedRef.current) {
+        const hitInteractive =
+          e.target instanceof Element &&
+          Boolean(e.target.closest("[data-interactive='true']"));
+        syncMousePassThrough(!hitInteractive);
+        return;
+      }
+
+      const colEl = tabColumnRef.current;
+      if (!colEl) {
+        syncMousePassThrough(true);
+        return;
+      }
+
+      const rect = colEl.getBoundingClientRect();
+      const inVertical = e.clientY >= rect.top - 2 && e.clientY <= rect.bottom + 2;
+
+      if (!isRevealedRef.current) {
+        // In Hidden/Peek state: ONLY the 12px flush edge sliver captures hover
+        const inEdgeSliver =
+          dockSideRef.current === "right"
+            ? e.clientX >= window.innerWidth - 12
+            : e.clientX <= 12;
+
+        if (inVertical && inEdgeSliver) {
+          revealTab();
+          syncMousePassThrough(false);
+        } else {
+          syncMousePassThrough(true);
+        }
+      } else {
+        // In Revealed state: full 52px tab stays interactive; leaving restores pass-through & schedules 600ms hide
+        const inRevealedTab =
+          inVertical &&
+          (dockSideRef.current === "right"
+            ? e.clientX >= rect.left - 2
+            : e.clientX <= rect.right + 2);
+
+        if (inRevealedTab) {
+          clearHideTimer();
+          syncMousePassThrough(false);
+        } else {
+          syncMousePassThrough(true);
+          scheduleHide();
+        }
+      }
     };
 
     const handleMouseLeave = () => {
-      if (!tabDragRef.current.active) {
+      if (!tabDragRef.current.active && !isExpandedRef.current) {
         syncMousePassThrough(true);
+        scheduleHide();
       }
     };
 
@@ -428,6 +494,9 @@ export default function App() {
     isMenuOpen,
     activeDropdown,
     isDraggingTab,
+    clearHideTimer,
+    revealTab,
+    scheduleHide,
     syncMousePassThrough
   ]);
 
@@ -477,14 +546,16 @@ export default function App() {
         setDockSide(payload.dockSide);
       }
       if (!nextExp) {
+        clearHideTimer();
+        setIsRevealed(false);
         setActiveDropdown(null);
         setIsSettingsOpen(false);
         setIsMenuOpen(false);
         return;
       }
 
-      setIsPeeking(false);
-      localStorage.setItem("translay_isPeeking", "false");
+      clearHideTimer();
+      setIsRevealed(true);
 
       if (payload.fromHotkey && payload.capturedText && autoCaptureRef.current) {
         if (autoTranslateRef.current) {
@@ -517,6 +588,7 @@ export default function App() {
       unsubFocus?.();
     };
   }, [
+    clearHideTimer,
     collapseOnBlur,
     focusAndResizeInput,
     submitTranslation,
@@ -577,28 +649,15 @@ export default function App() {
     };
   }, []);
 
-  // --- Mascot Tab Vertical Reposition & Horizontal Edge-Tuck Dragging ---
+  // --- Mascot Tab Vertical Reposition Dragging ---
   useEffect(() => {
     const handlePointerMove = (e) => {
       if (!tabDragRef.current.active) return;
       const deltaY = e.screenY - tabDragRef.current.startY;
-      const deltaX = e.screenX - tabDragRef.current.startX;
 
       if (!tabDragRef.current.movedY && Math.abs(deltaY) > 5) {
         tabDragRef.current.movedY = true;
         setIsDraggingTab(true);
-      }
-
-      if (
-        !isExpandedRef.current &&
-        !tabDragRef.current.movedY &&
-        Math.abs(deltaX) > 16
-      ) {
-        tabDragRef.current.movedX = true;
-        const tuckDirection =
-          dockSideRef.current === "right" ? deltaX > 16 : deltaX < -16;
-        setIsPeeking(tuckDirection);
-        localStorage.setItem("translay_isPeeking", String(tuckDirection));
       }
 
       if (tabDragRef.current.movedY && window.electron) {
@@ -608,10 +667,9 @@ export default function App() {
 
     const handlePointerUp = () => {
       if (!tabDragRef.current.active) return;
-      const wasMoved = tabDragRef.current.movedY || tabDragRef.current.movedX;
+      const wasMoved = tabDragRef.current.movedY;
       tabDragRef.current.active = false;
       tabDragRef.current.movedY = false;
-      tabDragRef.current.movedX = false;
       setIsDraggingTab(false);
 
       if (window.electron) {
@@ -637,13 +695,12 @@ export default function App() {
     if (e.target instanceof Element && e.target.closest("[data-no-drag='true']")) {
       return;
     }
+    clearHideTimer();
     syncMousePassThrough(false);
     tabDragRef.current = {
       active: true,
-      startX: e.screenX,
       startY: e.screenY,
-      movedY: false,
-      movedX: false
+      movedY: false
     };
     if (window.electron) {
       window.electron.pillDragStart();
@@ -1682,28 +1739,41 @@ export default function App() {
           </div>
         </div>
 
-        {/* Seamless Stacked Side-Dock Tab (Mascot Top + New Session "+" Bottom) */}
+        {/* Seamless Stacked Side-Dock Tab (Auto-Hide Edge Peek + Reveal on Hover) */}
         <div
+          ref={tabColumnRef}
           className={`mascot-dock-column ${
-            !isExpanded && isPeeking ? "peeking" : ""
+            !isExpanded ? (isRevealed ? "peek-revealed" : "peek-hidden") : ""
           }`}
-          data-interactive="true"
+          data-interactive={isExpanded || isRevealed ? "true" : "false"}
         >
           <div
             className={`mascot-tab ${isExpanded ? "connected" : ""} ${
               isDraggingTab ? "dragging" : ""
             } ${isMascotReacting ? "reacting" : ""}`}
+            data-interactive="true"
             onPointerDown={handleTabPointerDown}
-            onContextMenu={togglePeekMode}
-            onDoubleClick={togglePeekMode}
+            onMouseEnter={() => {
+              if (!isExpandedRef.current) {
+                revealTab();
+                syncMousePassThrough(false);
+              }
+            }}
+            onMouseLeave={() => {
+              if (!isExpandedRef.current && !tabDragRef.current.active) {
+                syncMousePassThrough(true);
+                scheduleHide();
+              }
+            }}
             title={
               isExpanded
                 ? "Collapse TranSlay (drag vertically to reposition)"
-                : isPeeking
-                  ? "Click to open TranSlay · Right-click or drag left to untuck"
-                  : "Open TranSlay (drag vertically · right-click or drag to edge to tuck)"
+                : "Click to open TranSlay (drag vertically to reposition)"
             }
           >
+            {/* Slim 10px Amber Edge Handle visible in Hidden/Peek state */}
+            <div className="peek-amber-sliver" aria-hidden="true" />
+
             {/* Top Slot: 36x36 Rounded Square Mascot Badge */}
             <div className="mascot-avatar-btn" role="button" tabIndex={0}>
               <img

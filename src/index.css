@@ -146,7 +146,6 @@ body {
   z-index: 20;
   /* 1px overlap eliminates subpixel hairline seam against #050505 panel */
   margin-left: -1px;
-  transition: transform var(--transition-slide);
 }
 
 .app-shell.dock-left .mascot-dock-column {
@@ -169,8 +168,9 @@ body {
   user-select: none;
   touch-action: none;
   position: relative;
+  transform: translateX(0);
   transition:
-    transform var(--transition-slide),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
     border-radius 180ms ease,
     opacity 180ms ease;
 }
@@ -181,6 +181,7 @@ body {
 
 .mascot-tab.connected {
   border-radius: 0 18px 18px 0;
+  transform: translateX(0);
 }
 
 .app-shell.dock-left .mascot-tab.connected {
@@ -242,32 +243,58 @@ body {
   );
 }
 
-/* Hover outward slide when collapsed (not peeking) */
-.mascot-dock-column:not(.peeking):hover .mascot-tab:not(.connected) {
-  transform: translateX(-5px);
+/* Hidden / Peek State (Default when collapsed: leaves 10px visible edge sliver) */
+.mascot-dock-column.peek-hidden,
+.mascot-dock-column.peek-revealed {
+  pointer-events: none;
 }
 
-.app-shell.dock-left .mascot-dock-column:not(.peeking):hover .mascot-tab:not(.connected) {
-  transform: translateX(5px);
+.mascot-dock-column.peek-hidden .mascot-tab,
+.mascot-dock-column.peek-revealed .mascot-tab {
+  pointer-events: auto;
 }
 
-/* Peek / Edge-Hide Mode (collapsed only) */
-.mascot-dock-column.peeking .mascot-tab {
-  transform: translateX(34px);
-  opacity: 0.9;
+.mascot-dock-column.peek-hidden .mascot-tab {
+  transform: translateX(calc(100% - 10px));
+  cursor: pointer;
 }
 
-.app-shell.dock-left .mascot-dock-column.peeking .mascot-tab {
-  transform: translateX(-34px);
+.app-shell.dock-left .mascot-dock-column.peek-hidden .mascot-tab {
+  transform: translateX(calc(-100% + 10px));
 }
 
-.mascot-dock-column.peeking:hover .mascot-tab {
-  transform: translateX(10px);
+/* Revealed Mascot State (Flush against screen edge, zero gap so Fitts's Law holds) */
+.mascot-dock-column.peek-revealed .mascot-tab {
+  transform: translateX(0);
+}
+
+/* Soft Amber Edge Handle Sliver visible inside the 10px peek strip */
+.peek-amber-sliver {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 36px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    180deg,
+    rgba(245, 184, 30, 0.95) 0%,
+    rgba(245, 184, 30, 0.55) 100%
+  );
+  box-shadow: 0 0 8px rgba(245, 184, 30, 0.5);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.app-shell.dock-left .peek-amber-sliver {
+  left: auto;
+  right: 3px;
+}
+
+.mascot-dock-column.peek-hidden .peek-amber-sliver {
   opacity: 1;
-}
-
-.app-shell.dock-left .mascot-dock-column.peeking:hover .mascot-tab {
-  transform: translateX(-10px);
 }
 
 /* Top Slot: Mascot Badge (36px x 36px) */
