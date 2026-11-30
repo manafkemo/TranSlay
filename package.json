@@ -16,6 +16,11 @@
   "build": {
     "appId": "com.translay.desktop",
     "productName": "TranSlay",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "ar"
+    ],
     "directories": {
       "output": "release"
     },
@@ -38,6 +43,7 @@
       "!dist/**/*.exe",
       "!dist/win-unpacked/**/*",
       "!dist/**/*.7z",
+      "!node_modules/**/*",
       "main.js",
       "preload.js",
       "package.json"
