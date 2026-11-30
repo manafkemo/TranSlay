@@ -22,9 +22,9 @@ let justExpandedAt = 0;
 let windowDragStartY = 0;
 
 // Fixed transparent overlay dimensions hosting:
-// 380x540 chat card + connected 56px side tab + shadow margin
+// 380x540 chat card + connected 52px side tab + 24px shadow margin
 const OVERLAY_WIDTH = 456;
-const OVERLAY_HEIGHT = 572;
+const OVERLAY_HEIGHT = 576;
 
 const configPath = path.join(app.getPath("userData"), "dock-state.json");
 let dockState = {
@@ -472,11 +472,10 @@ ipcMain.handle("set-collapse-on-blur", (_event, value) => {
 
 ipcMain.on("set-ignore-mouse-events", (_event, ignore, options) => {
   if (!win || win.isDestroyed()) return;
-  if (isExpanded) {
-    // Keep interactive surfaces responsive while sidebar card is open
-    syncMouseIgnore(Boolean(ignore));
+  if (ignore) {
+    win.setIgnoreMouseEvents(true, options || { forward: true });
   } else {
-    win.setIgnoreMouseEvents(Boolean(ignore), options || { forward: true });
+    win.setIgnoreMouseEvents(false);
   }
 });
 

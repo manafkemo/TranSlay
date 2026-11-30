@@ -4,11 +4,10 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   Keyboard,
   LogOut,
+  Plus,
   Search,
   Settings,
   Sliders,
@@ -146,7 +145,13 @@ export default function App() {
   const toastTimerRef = useRef(null);
   const reactTimerRef = useRef(null);
   const lastIgnoreMouseRef = useRef(null);
-  const tabDragRef = useRef({ active: false, startY: 0, moved: false });
+  const tabDragRef = useRef({
+    active: false,
+    startX: 0,
+    startY: 0,
+    movedY: false,
+    movedX: false
+  });
 
   const heldModifiersRef = useRef({
     ControlLeft: false,
@@ -167,6 +172,7 @@ export default function App() {
   const autoCaptureRef = useRef(autoCaptureClipboard);
   const autoTranslateRef = useRef(autoTranslateClipboard);
   const isExpandedRef = useRef(isExpanded);
+  const dockSideRef = useRef(dockSide);
 
   useEffect(() => {
     providerRef.current = provider;
@@ -177,6 +183,7 @@ export default function App() {
     autoCaptureRef.current = autoCaptureClipboard;
     autoTranslateRef.current = autoTranslateClipboard;
     isExpandedRef.current = isExpanded;
+    dockSideRef.current = dockSide;
   }, [
     provider,
     sourceLang,
@@ -185,7 +192,8 @@ export default function App() {
     appsScriptUrl,
     autoCaptureClipboard,
     autoTranslateClipboard,
-    isExpanded
+    isExpanded,
+    dockSide
   ]);
 
   const showToast = useCallback((msg) => {
@@ -220,7 +228,7 @@ export default function App() {
       if (!el) return;
       el.focus();
       el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+      el.style.height = `${Math.min(el.scrollHeight, 104)}px`;
     });
   }, []);
 
@@ -305,15 +313,19 @@ export default function App() {
 
   // --- Expand / Collapse Sidebar ---
   const expandSidebar = useCallback(
-    async ({ clearInput = false } = {}) => {
+    async ({ clearChatSession = false } = {}) => {
       triggerMascotReaction();
       setIsPeeking(false);
       localStorage.setItem("translay_isPeeking", "false");
       setIsExpanded(true);
       syncMousePassThrough(false);
-      if (clearInput) {
+
+      if (clearChatSession) {
+        setMessages([]);
+        localStorage.removeItem("translay_messages");
         setInputText("");
       }
+
       if (window.electron) {
         const state = await window.electron.setExpanded(true);
         if (state?.dockSide) setDockSide(state.dockSide);
@@ -343,27 +355,42 @@ export default function App() {
     }
   }, [collapseSidebar, expandSidebar]);
 
-  const togglePeekMode = useCallback(
+  const startNewSession = useCallback(
     (e) => {
       if (e) {
-        e.preventDefault();
         e.stopPropagation();
       }
-      if (isExpandedRef.current) return;
-      setIsPeeking((prev) => {
-        const next = !prev;
-        localStorage.setItem("translay_isPeeking", String(next));
-        return next;
-      });
+      if (isExpandedRef.current) {
+        setMessages([]);
+        localStorage.removeItem("translay_messages");
+        setInputText("");
+        showToast("New translation session");
+        focusAndResizeInput();
+      } else {
+        expandSidebar({ clearChatSession: true });
+      }
     },
-    []
+    [expandSidebar, focusAndResizeInput, showToast]
   );
 
-  // --- Electron Click-Through Hit Testing When Collapsed ---
+  const togglePeekMode = useCallback((e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (isExpandedRef.current) return;
+    setIsPeeking((prev) => {
+      const next = !prev;
+      localStorage.setItem("translay_isPeeking", String(next));
+      return next;
+    });
+  }, []);
+
+  // --- Electron Click-Through Hit Testing Across Exact Fused Silhouette ---
   useEffect(() => {
     if (!window.electron?.setIgnoreMouseEvents) return undefined;
 
-    if (isExpanded) {
+    if (isSettingsOpen || isMenuOpen || activeDropdown || isDraggingTab) {
       syncMousePassThrough(false);
       return undefined;
     }
@@ -395,7 +422,14 @@ export default function App() {
         handleMouseLeave
       );
     };
-  }, [isExpanded, syncMousePassThrough]);
+  }, [
+    isExpanded,
+    isSettingsOpen,
+    isMenuOpen,
+    activeDropdown,
+    isDraggingTab,
+    syncMousePassThrough
+  ]);
 
   // --- Electron Integration ---
   useEffect(() => {
@@ -418,7 +452,6 @@ export default function App() {
 
     window.electron.setCollapseOnBlur(collapseOnBlur);
 
-    // Sync saved shortcut, falling back if OS blocks Alt+Space
     const savedCustom = localStorage.getItem("translay_globalShortcut");
     if (savedCustom) {
       window.electron.setGlobalShortcut(savedCustom).then((ok) => {
@@ -465,7 +498,7 @@ export default function App() {
               inputRef.current.style.height = "auto";
               inputRef.current.style.height = `${Math.min(
                 inputRef.current.scrollHeight,
-                112
+                104
               )}px`;
             }
           });
@@ -544,25 +577,41 @@ export default function App() {
     };
   }, []);
 
-  // --- Mascot Tab Vertical Y-Axis Dragging ---
+  // --- Mascot Tab Vertical Reposition & Horizontal Edge-Tuck Dragging ---
   useEffect(() => {
     const handlePointerMove = (e) => {
       if (!tabDragRef.current.active) return;
       const deltaY = e.screenY - tabDragRef.current.startY;
-      if (!tabDragRef.current.moved && Math.abs(deltaY) > 4) {
-        tabDragRef.current.moved = true;
+      const deltaX = e.screenX - tabDragRef.current.startX;
+
+      if (!tabDragRef.current.movedY && Math.abs(deltaY) > 5) {
+        tabDragRef.current.movedY = true;
         setIsDraggingTab(true);
       }
-      if (tabDragRef.current.moved && window.electron) {
+
+      if (
+        !isExpandedRef.current &&
+        !tabDragRef.current.movedY &&
+        Math.abs(deltaX) > 16
+      ) {
+        tabDragRef.current.movedX = true;
+        const tuckDirection =
+          dockSideRef.current === "right" ? deltaX > 16 : deltaX < -16;
+        setIsPeeking(tuckDirection);
+        localStorage.setItem("translay_isPeeking", String(tuckDirection));
+      }
+
+      if (tabDragRef.current.movedY && window.electron) {
         window.electron.pillDragMove(deltaY);
       }
     };
 
     const handlePointerUp = () => {
       if (!tabDragRef.current.active) return;
-      const wasMoved = tabDragRef.current.moved;
+      const wasMoved = tabDragRef.current.movedY || tabDragRef.current.movedX;
       tabDragRef.current.active = false;
-      tabDragRef.current.moved = false;
+      tabDragRef.current.movedY = false;
+      tabDragRef.current.movedX = false;
       setIsDraggingTab(false);
 
       if (window.electron) {
@@ -591,8 +640,10 @@ export default function App() {
     syncMousePassThrough(false);
     tabDragRef.current = {
       active: true,
+      startX: e.screenX,
       startY: e.screenY,
-      moved: false
+      movedY: false,
+      movedX: false
     };
     if (window.electron) {
       window.electron.pillDragStart();
@@ -707,7 +758,7 @@ export default function App() {
   const handleInputChange = (e) => {
     setInputText(e.target.value);
     e.target.style.height = "auto";
-    e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 104)}px`;
   };
 
   const swapLanguages = useCallback(() => {
@@ -1050,19 +1101,10 @@ export default function App() {
   const inputPlaceholder =
     sourceLang === "ar" ? "مراسلة TranSlay..." : "Translate with TranSlay...";
 
-  const PeekChevron =
-    dockSide === "right"
-      ? isPeeking
-        ? ChevronLeft
-        : ChevronRight
-      : isPeeking
-        ? ChevronRight
-        : ChevronLeft;
-
   return (
     <div className={shellClass}>
       <div className="dock-workspace">
-        {/* Expandable Dark Chat Panel (380px x 540px) */}
+        {/* Expandable Pure-Black Panel (380px x 540px) */}
         <div
           className={`sidebar-panel-slot ${isExpanded ? "expanded" : "collapsed"}`}
           data-interactive={isExpanded ? "true" : "false"}
@@ -1076,78 +1118,23 @@ export default function App() {
               </div>
             )}
 
-            {/* Header Bar */}
+            {/* Compact Reference-Style Header */}
             <header className="sidebar-header">
-              <div className="header-left-group">
+              {/* Left: Minimal Borderless Icon Controls */}
+              <div className="header-left-actions">
                 <button
                   type="button"
-                  className="icon-btn icon-btn-collapse"
+                  className="header-icon-btn"
                   onClick={collapseSidebar}
-                  title="Collapse to edge mascot (Esc)"
-                  aria-label="Collapse to edge mascot"
+                  title="Collapse to edge tab (Esc)"
+                  aria-label="Collapse to edge tab"
                 >
                   <X size={15} />
                 </button>
 
-                <div className="lang-bar" ref={dropdownRef}>
-                  <div className="lang-select-wrap">
-                    <button
-                      type="button"
-                      className="lang-trigger"
-                      onClick={() =>
-                        setActiveDropdown(
-                          activeDropdown === "source" ? null : "source"
-                        )
-                      }
-                      title={`Source: ${LANGUAGE_MAP[sourceLang] || sourceLang}`}
-                    >
-                      <span>
-                        {SHORT_LANG_LABELS[sourceLang] ||
-                          LANGUAGE_MAP[sourceLang] ||
-                          sourceLang}
-                      </span>
-                      <ChevronDown size={12} />
-                    </button>
-                    {activeDropdown === "source" && renderLangDropdown("source")}
-                  </div>
-
-                  <button
-                    type="button"
-                    className="lang-swap-btn"
-                    onClick={swapLanguages}
-                    title="Swap languages"
-                    aria-label="Swap languages"
-                  >
-                    <ArrowLeftRight size={12} />
-                  </button>
-
-                  <div className="lang-select-wrap">
-                    <button
-                      type="button"
-                      className="lang-trigger"
-                      onClick={() =>
-                        setActiveDropdown(
-                          activeDropdown === "target" ? null : "target"
-                        )
-                      }
-                      title={`Target: ${LANGUAGE_MAP[targetLang] || targetLang}`}
-                    >
-                      <span>
-                        {SHORT_LANG_LABELS[targetLang] ||
-                          LANGUAGE_MAP[targetLang] ||
-                          targetLang}
-                      </span>
-                      <ChevronDown size={12} />
-                    </button>
-                    {activeDropdown === "target" && renderLangDropdown("target")}
-                  </div>
-                </div>
-              </div>
-
-              <div className="header-right-group">
                 <button
                   type="button"
-                  className="icon-btn"
+                  className="header-icon-btn"
                   onClick={clearChat}
                   disabled={messages.length === 0}
                   title="Clear chat"
@@ -1158,21 +1145,82 @@ export default function App() {
 
                 <button
                   type="button"
-                  className="icon-btn"
+                  className="header-icon-btn"
                   onClick={openSettingsModal}
                   title="Settings (Ctrl+,)"
                   aria-label="Settings"
                 >
                   <Settings size={14} />
                 </button>
+              </div>
 
-                <div className="brand-badge" title="TranSlay">
+              {/* Right: TranSlay Title + Muted Language Subtitle + Far-Right Mascot Badge */}
+              <div className="header-right-brand">
+                <div className="header-brand-text">
+                  <div className="header-title">TranSlay</div>
+
+                  <div className="header-lang-subtitle" ref={dropdownRef}>
+                    <div className="lang-select-wrap">
+                      <button
+                        type="button"
+                        className="lang-trigger-muted"
+                        onClick={() =>
+                          setActiveDropdown(
+                            activeDropdown === "source" ? null : "source"
+                          )
+                        }
+                        title={`Source: ${LANGUAGE_MAP[sourceLang] || sourceLang}`}
+                      >
+                        <span>
+                          {SHORT_LANG_LABELS[sourceLang] ||
+                            LANGUAGE_MAP[sourceLang] ||
+                            sourceLang}
+                        </span>
+                        <ChevronDown size={11} />
+                      </button>
+                      {activeDropdown === "source" && renderLangDropdown("source")}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="lang-swap-muted"
+                      onClick={swapLanguages}
+                      title="Swap languages"
+                      aria-label="Swap languages"
+                    >
+                      <ArrowLeftRight size={11} />
+                    </button>
+
+                    <div className="lang-select-wrap">
+                      <button
+                        type="button"
+                        className="lang-trigger-muted"
+                        onClick={() =>
+                          setActiveDropdown(
+                            activeDropdown === "target" ? null : "target"
+                          )
+                        }
+                        title={`Target: ${LANGUAGE_MAP[targetLang] || targetLang}`}
+                      >
+                        <span>
+                          {SHORT_LANG_LABELS[targetLang] ||
+                            LANGUAGE_MAP[targetLang] ||
+                            targetLang}
+                        </span>
+                        <ChevronDown size={11} />
+                      </button>
+                      {activeDropdown === "target" && renderLangDropdown("target")}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="header-mascot-badge" title="TranSlay">
                   <img
                     src={BOT_IMAGE_SRC}
-                    alt="TranSlay bot"
-                    className="brand-mini-bot"
+                    alt="TranSlay Mascot"
+                    className="header-mascot-img"
+                    draggable={false}
                   />
-                  <span className="brand-title">TranSlay</span>
                 </div>
               </div>
             </header>
@@ -1186,6 +1234,7 @@ export default function App() {
                       src={BOT_IMAGE_SRC}
                       alt="TranSlay Mascot"
                       className="empty-bot-img"
+                      draggable={false}
                     />
                   </div>
                   <div className="empty-title">TranSlay</div>
@@ -1295,7 +1344,7 @@ export default function App() {
               <div ref={feedEndRef} />
             </main>
 
-            {/* Bottom Pill Input Bar */}
+            {/* Bottom Full-Width Dark Pill Input */}
             <footer className="input-bar-container">
               <div className="input-pill">
                 <textarea
@@ -1316,7 +1365,7 @@ export default function App() {
                   title="Translate (Enter)"
                   aria-label="Translate"
                 >
-                  <ArrowUp size={16} />
+                  <ArrowUp size={15} />
                 </button>
               </div>
             </footer>
@@ -1333,7 +1382,7 @@ export default function App() {
                     <h3>TranSlay Settings</h3>
                     <button
                       type="button"
-                      className="icon-btn"
+                      className="header-icon-btn"
                       onClick={closeSettingsModal}
                       aria-label="Close settings"
                     >
@@ -1633,7 +1682,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Connected Mascot Side-Dock Tab (Always Visible & Docked to Edge) */}
+        {/* Seamless Stacked Side-Dock Tab (Mascot Top + New Session "+" Bottom) */}
         <div
           className={`mascot-dock-column ${
             !isExpanded && isPeeking ? "peeking" : ""
@@ -1651,10 +1700,11 @@ export default function App() {
               isExpanded
                 ? "Collapse TranSlay (drag vertically to reposition)"
                 : isPeeking
-                  ? "Click to open TranSlay · Right-click to untuck"
-                  : "Open TranSlay (drag vertically · right-click to tuck)"
+                  ? "Click to open TranSlay · Right-click or drag left to untuck"
+                  : "Open TranSlay (drag vertically · right-click or drag to edge to tuck)"
             }
           >
+            {/* Top Slot: 36x36 Rounded Square Mascot Badge */}
             <div className="mascot-avatar-btn" role="button" tabIndex={0}>
               <img
                 src={BOT_IMAGE_SRC}
@@ -1664,18 +1714,17 @@ export default function App() {
               />
             </div>
 
-            {!isExpanded && (
-              <button
-                type="button"
-                data-no-drag="true"
-                className="peek-toggle-btn"
-                onClick={togglePeekMode}
-                title={isPeeking ? "Show mascot tab" : "Tuck to screen edge"}
-                aria-label={isPeeking ? "Show mascot tab" : "Tuck to screen edge"}
-              >
-                <PeekChevron size={12} />
-              </button>
-            )}
+            {/* Bottom Slot: Subtle "+" New Translation Session Button */}
+            <button
+              type="button"
+              data-no-drag="true"
+              className="tab-new-chat-btn"
+              onClick={startNewSession}
+              title="New translation session"
+              aria-label="New translation session"
+            >
+              <Plus size={16} />
+            </button>
           </div>
         </div>
       </div>
