@@ -2,11 +2,13 @@
   "name": "translay",
   "private": true,
   "version": "1.0.0",
+  "description": "A lightweight, zero-cost, floating desktop sidebar translation assistant.",
+  "author": "manafkemo",
   "main": "main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"electron .\"",
     "build": "vite build",
-    "package": "vite build && electron-builder",
+    "package": "vite build && electron-builder --win --x64",
     "electron": "electron .",
     "lint": "eslint .",
     "preview": "vite preview"
@@ -14,10 +16,22 @@
   "build": {
     "appId": "com.translay.desktop",
     "productName": "TranSlay",
+    "directories": {
+      "output": "release"
+    },
     "win": {
-      "target": "portable",
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "requestedExecutionLevel": "asInvoker",
       "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
     },
     "files": [
       "dist/**/*",
