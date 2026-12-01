@@ -204,12 +204,23 @@ if (!gotTheLock) {
   });
 }
 
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(__dirname, "build", "icon.png"),
+    path.join(__dirname, "dist", "translays-bot.png"),
+    path.join(__dirname, "public", "translays-bot.png")
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
 function createWindow() {
   loadDockState();
   const initialBounds = getOverlayBounds();
+  const appIconPath = resolveAppIconPath();
 
   win = new BrowserWindow({
     title: "TranSlay",
+    ...(appIconPath ? { icon: appIconPath } : {}),
     x: initialBounds.x,
     y: initialBounds.y,
     width: initialBounds.width,
@@ -323,11 +334,9 @@ function refreshTrayMenu() {
 }
 
 function createTray() {
-  const prodIconPath = path.join(__dirname, "dist", "translays-bot.png");
-  const devIconPath = path.join(__dirname, "public", "translays-bot.png");
-  const botIconPath = fs.existsSync(prodIconPath) ? prodIconPath : devIconPath;
+  const botIconPath = resolveAppIconPath();
   let icon;
-  if (fs.existsSync(botIconPath)) {
+  if (botIconPath) {
     icon = nativeImage.createFromPath(botIconPath).resize({ width: 16, height: 16 });
   } else {
     icon = nativeImage.createFromDataURL(

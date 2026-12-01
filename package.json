@@ -1,7 +1,7 @@
 {
   "name": "translay",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A lightweight, zero-cost, floating desktop sidebar translation assistant.",
   "author": "manafkemo",
   "main": "main.js",
@@ -25,6 +25,7 @@
       "output": "release"
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis",
         "portable"
@@ -33,6 +34,9 @@
       "signExecutable": false
     },
     "nsis": {
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
@@ -44,6 +48,7 @@
       "!dist/win-unpacked/**/*",
       "!dist/**/*.7z",
       "!node_modules/**/*",
+      "build/icon.png",
       "main.js",
       "preload.js",
       "package.json"
