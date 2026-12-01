@@ -1,7 +1,7 @@
 {
   "name": "translay",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A lightweight, zero-cost, floating desktop sidebar translation assistant.",
   "author": "manafkemo",
   "main": "main.js",
@@ -24,6 +24,13 @@
     "directories": {
       "output": "release"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "manafkemo",
+        "repo": "TranSlay"
+      }
+    ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
@@ -47,7 +54,6 @@
       "!dist/**/*.exe",
       "!dist/win-unpacked/**/*",
       "!dist/**/*.7z",
-      "!node_modules/**/*",
       "build/icon.png",
       "main.js",
       "preload.js",
@@ -55,9 +61,7 @@
     ]
   },
   "dependencies": {
-    "lucide-react": "^1.18.0",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6"
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -71,6 +75,9 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.6.0",
+    "lucide-react": "^1.18.0",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
     "vite": "^8.0.12"
   }
 }

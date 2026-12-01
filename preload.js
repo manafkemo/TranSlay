@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electron", {
   isElectron: true,
   getDockState: () => ipcRenderer.invoke("get-dock-state"),
+  getAppVersion: () => ipcRenderer.invoke("get-app-version"),
+  checkForUpdates: () => ipcRenderer.invoke("check-for-updates"),
+  installUpdate: () => ipcRenderer.send("install-update"),
   loadLocalData: () => ipcRenderer.invoke("load-local-data"),
   saveLocalData: (data) => ipcRenderer.invoke("save-local-data", data),
   getDataPath: () => ipcRenderer.invoke("get-data-path"),
@@ -20,6 +23,7 @@ contextBridge.exposeInMainWorld("electron", {
   getGlobalShortcut: () => ipcRenderer.invoke("get-global-shortcut"),
   hideApp: () => ipcRenderer.send("hide-app"),
   closeApp: () => ipcRenderer.send("close-app"),
+  confirmCloseApp: () => ipcRenderer.send("confirm-close-app"),
   onDockStateChange: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on("dock-state", handler);
@@ -29,5 +33,10 @@ contextBridge.exposeInMainWorld("electron", {
     const handler = () => callback();
     ipcRenderer.on("focus-input", handler);
     return () => ipcRenderer.removeListener("focus-input", handler);
+  },
+  onUpdateStatus: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("update-status", handler);
+    return () => ipcRenderer.removeListener("update-status", handler);
   }
 });

@@ -13,6 +13,21 @@ const {
 const path = require("path");
 const fs = require("fs");
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require("electron-updater"));
+} catch (err) {
+  console.warn("electron-updater unavailable:", err?.message || err);
+}
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception in main process:", err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection in main process:", reason);
+});
+
 let win = null;
 let tray = null;
 let currentShortcut = "Alt+Space";
@@ -20,6 +35,8 @@ let isExpanded = true;
 let collapseOnBlur = false;
 let justExpandedAt = 0;
 let windowDragStartY = 0;
+let isConfirmingQuit = false;
+let updateCheckInterval = null;
 
 // Fixed transparent overlay dimensions hosting:
 // 380x540 chat card + connected 52px side tab + 24px shadow margin
@@ -143,11 +160,24 @@ function sendDockState(extra = {}) {
   });
 }
 
-function expandWidget({ fromHotkey = false } = {}) {
+function sendUpdateStatus(payload) {
   if (!win || win.isDestroyed()) return;
+  win.webContents.send("update-status", payload);
+}
+
+function expandWidget({ fromHotkey = false } = {}) {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
   isExpanded = true;
   justExpandedAt = Date.now();
 
+  try {
+    win.setSkipTaskbar(false);
+  } catch {
+    // Ignore on platforms where unsupported
+  }
   syncMouseIgnore(false);
   applyAlwaysOnTop();
   if (!win.isVisible()) {
@@ -161,12 +191,19 @@ function expandWidget({ fromHotkey = false } = {}) {
   refreshTrayMenu();
 }
 
-function collapseWidget() {
+function collapseWidget({ hideFromTaskbar = false } = {}) {
   if (!win || win.isDestroyed()) return;
   isExpanded = false;
 
   sendDockState();
   syncMouseIgnore(true);
+  if (hideFromTaskbar) {
+    try {
+      win.setSkipTaskbar(true);
+    } catch {
+      // Ignore on unsupported platforms
+    }
+  }
   // Return keyboard focus to the underlying app (Notepad, browser, etc.)
   if (win.isFocused()) {
     win.blur();
@@ -186,20 +223,43 @@ function toggleDockSide() {
   refreshTrayMenu();
 }
 
+async function confirmAndQuit() {
+  if (isConfirmingQuit) return;
+  isConfirmingQuit = true;
+  try {
+    const parentWin = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
+    const { response } = await dialog.showMessageBox(parentWin, {
+      type: "question",
+      buttons: ["Keep Running", "Quit TranSlay"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "Quit TranSlay",
+      message: "Do you really want to close TranSlay?",
+      detail:
+        "If you quit, TranSlay will stop running in the background and your floating dock and global shortcut will stop until you reopen the app."
+    });
+
+    if (response === 1) {
+      app.isQuiting = true;
+      app.quit();
+    }
+  } catch (err) {
+    console.error("Quit confirmation dialog error:", err);
+  } finally {
+    isConfirmingQuit = false;
+  }
+}
+
 // Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (win) {
+    if (!win || win.isDestroyed()) {
+      createWindow();
+    } else {
       expandWidget({ fromHotkey: false });
-      dialog.showMessageBox(win, {
-        type: "info",
-        title: "TranSlay",
-        message: "TranSlay is already running.",
-        detail: "Use your global hotkey or click the floating robot tab / system tray icon."
-      });
     }
   });
 }
@@ -233,7 +293,7 @@ function createWindow() {
     maximizable: false,
     fullscreenable: false,
     show: false,
-    skipTaskbar: false,
+    skipTaskbar: !isExpanded,
     alwaysOnTop: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -270,14 +330,28 @@ function createWindow() {
     }
   });
 
-  // Closing the window collapses back to the edge mascot tab instead of quitting
+  // Closing from taskbar or Alt+F4 hides the taskbar icon and keeps TranSlay alive on the edge & tray
   win.on("close", (e) => {
     if (!app.isQuiting) {
       e.preventDefault();
-      collapseWidget();
+      collapseWidget({ hideFromTaskbar: true });
       return false;
     }
     return true;
+  });
+
+  // Automatically recover if renderer process crashes or freezes
+  win.webContents.on("render-process-gone", (_event, details) => {
+    console.error("Renderer process gone:", details);
+    if (!app.isQuiting && details.reason !== "clean-exit") {
+      setTimeout(() => {
+        if (win && !win.isDestroyed()) {
+          win.reload();
+        } else {
+          createWindow();
+        }
+      }, 500);
+    }
   });
 
   win.on("show", () => refreshTrayMenu());
@@ -302,7 +376,7 @@ function refreshTrayMenu() {
       }
     },
     {
-      label: visible ? "Hide Widget" : "Show Widget",
+      label: visible ? "Hide Edge Tab" : "Show Edge Tab",
       click: () => {
         if (!win || win.isDestroyed()) return;
         if (win.isVisible()) {
@@ -320,12 +394,18 @@ function refreshTrayMenu() {
         toggleDockSide();
       }
     },
+    {
+      label: "Check for Updates",
+      click: () => {
+        expandWidget({ fromHotkey: false });
+        triggerUpdateCheck(true);
+      }
+    },
     { type: "separator" },
     {
-      label: "Quit TranSlay",
+      label: "Quit TranSlay...",
       click: () => {
-        app.isQuiting = true;
-        app.quit();
+        confirmAndQuit();
       }
     }
   ]);
@@ -349,7 +429,10 @@ function createTray() {
   refreshTrayMenu();
 
   tray.on("click", () => {
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed()) {
+      createWindow();
+      return;
+    }
     if (win.isVisible() && isExpanded) {
       collapseWidget();
     } else {
@@ -360,6 +443,90 @@ function createTray() {
   tray.on("double-click", () => {
     expandWidget({ fromHotkey: false });
   });
+}
+
+// --- Auto-Updater Setup (Differential .blockmap updates via GitHub Releases) ---
+function setupAutoUpdater() {
+  if (!autoUpdater) return;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on("checking-for-update", () => {
+    sendUpdateStatus({ status: "checking" });
+  });
+
+  autoUpdater.on("update-available", (info) => {
+    sendUpdateStatus({
+      status: "available",
+      version: info?.version || ""
+    });
+  });
+
+  autoUpdater.on("update-not-available", (info) => {
+    sendUpdateStatus({
+      status: "up-to-date",
+      version: info?.version || app.getVersion()
+    });
+  });
+
+  autoUpdater.on("download-progress", (progress) => {
+    sendUpdateStatus({
+      status: "downloading",
+      percent: Math.round(progress?.percent || 0)
+    });
+  });
+
+  autoUpdater.on("update-downloaded", (info) => {
+    sendUpdateStatus({
+      status: "downloaded",
+      version: info?.version || ""
+    });
+  });
+
+  autoUpdater.on("error", (err) => {
+    console.warn("Auto-updater error:", err?.message || err);
+    sendUpdateStatus({
+      status: "error",
+      message: err?.message || "Update check failed"
+    });
+  });
+}
+
+async function triggerUpdateCheck(manual = false) {
+  if (!autoUpdater) {
+    if (manual) {
+      sendUpdateStatus({
+        status: "error",
+        message: "Updater unavailable in this build"
+      });
+    }
+    return { status: "unavailable" };
+  }
+
+  if (!app.isPackaged) {
+    if (manual) {
+      sendUpdateStatus({
+        status: "dev-mode",
+        version: app.getVersion()
+      });
+    }
+    return { status: "dev-mode", version: app.getVersion() };
+  }
+
+  try {
+    const res = await autoUpdater.checkForUpdates();
+    return { status: "checked", version: res?.updateInfo?.version || app.getVersion() };
+  } catch (err) {
+    console.warn("Update check failed:", err?.message || err);
+    if (manual) {
+      sendUpdateStatus({
+        status: "error",
+        message: err?.message || "Unable to check for updates (offline?)"
+      });
+    }
+    return { status: "error", message: err?.message || "Update check failed" };
+  }
 }
 
 // --- Global Shortcut Helper ---
@@ -373,7 +540,10 @@ function registerShortcut(shortcut) {
     if (!shortcut) return true;
 
     const registered = globalShortcut.register(shortcut, () => {
-      if (!win || win.isDestroyed()) return;
+      if (!win || win.isDestroyed()) {
+        createWindow();
+        return;
+      }
       if (!win.isVisible() || !isExpanded) {
         expandWidget({ fromHotkey: true });
       } else {
@@ -397,11 +567,20 @@ function registerShortcut(shortcut) {
 app.whenReady().then(() => {
   createWindow();
   createTray();
+  setupAutoUpdater();
 
   if (!registerShortcut(currentShortcut)) {
     // Fallback if OS blocks Alt+Space globally
     registerShortcut("Control+Shift+Space");
   }
+
+  // Silent background update check shortly after launch + every 6 hours
+  setTimeout(() => {
+    if (app.isPackaged) triggerUpdateCheck(false);
+  }, 8000);
+  updateCheckInterval = setInterval(() => {
+    if (app.isPackaged) triggerUpdateCheck(false);
+  }, 6 * 60 * 60 * 1000);
 
   screen.on("display-metrics-changed", () => {
     if (!win || win.isDestroyed()) return;
@@ -418,12 +597,17 @@ app.whenReady().then(() => {
 });
 
 app.on("will-quit", () => {
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
   globalShortcut.unregisterAll();
 });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
+// Never quit automatically when windows close; stay running via Tray + edge dock until confirmed Quit
+app.on("window-all-closed", (e) => {
+  if (!app.isQuiting && e && typeof e.preventDefault === "function") {
+    e.preventDefault();
   }
 });
 
@@ -433,6 +617,16 @@ ipcMain.handle("get-dock-state", () => {
     isExpanded,
     dockSide: dockState.dockSide
   };
+});
+
+ipcMain.handle("get-app-version", () => app.getVersion());
+
+ipcMain.handle("check-for-updates", () => triggerUpdateCheck(true));
+
+ipcMain.on("install-update", () => {
+  if (!autoUpdater) return;
+  app.isQuiting = true;
+  autoUpdater.quitAndInstall(false, true);
 });
 
 ipcMain.handle("load-local-data", () => {
@@ -472,6 +666,11 @@ ipcMain.handle("set-expanded", (_event, nextExpanded) => {
 
   if (isExpanded) {
     justExpandedAt = Date.now();
+    try {
+      win.setSkipTaskbar(false);
+    } catch {
+      // Ignore
+    }
     syncMouseIgnore(false);
     applyAlwaysOnTop();
     if (!win.isVisible()) win.show();
@@ -608,12 +807,15 @@ ipcMain.handle("get-global-shortcut", () => currentShortcut);
 
 ipcMain.on("hide-app", () => {
   if (win && !win.isDestroyed()) {
-    win.hide();
-    refreshTrayMenu();
+    collapseWidget({ hideFromTaskbar: true });
   }
 });
 
 ipcMain.on("close-app", () => {
+  confirmAndQuit();
+});
+
+ipcMain.on("confirm-close-app", () => {
   app.isQuiting = true;
   app.quit();
 });

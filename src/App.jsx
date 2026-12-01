@@ -154,6 +154,9 @@ export default function App() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [menuQuery, setMenuQuery] = useState("");
   const [menuSelectedIndex, setMenuSelectedIndex] = useState(0);
+  const [isQuitConfirmOpen, setIsQuitConfirmOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.0.2");
+  const [updateState, setUpdateState] = useState({ status: "idle" });
 
   // --- Temp Settings Form State ---
   const [tempProvider, setTempProvider] = useState(provider);
@@ -424,6 +427,7 @@ export default function App() {
     setIsHistoryOpen(false);
     setIsSettingsOpen(false);
     setIsMenuOpen(false);
+    setIsQuitConfirmOpen(false);
     setIsExpanded(false);
     setIsRevealed(false);
     if (window.electron) {
@@ -463,6 +467,7 @@ export default function App() {
     if (!window.electron?.setIgnoreMouseEvents) return undefined;
 
     if (
+      isQuitConfirmOpen ||
       isHistoryOpen ||
       isSettingsOpen ||
       isMenuOpen ||
@@ -548,6 +553,7 @@ export default function App() {
     };
   }, [
     isExpanded,
+    isQuitConfirmOpen,
     isHistoryOpen,
     isSettingsOpen,
     isMenuOpen,
@@ -631,6 +637,19 @@ export default function App() {
       }
     });
 
+    if (typeof window.electron.getAppVersion === "function") {
+      window.electron.getAppVersion().then((v) => {
+        if (v) setAppVersion(v);
+      });
+    }
+
+    const unsubUpdate =
+      typeof window.electron.onUpdateStatus === "function"
+        ? window.electron.onUpdateStatus((payload) => {
+            if (payload) setUpdateState(payload);
+          })
+        : null;
+
     window.electron.getStartupStatus().then((status) => {
       setOpenAtStartup(Boolean(status));
       setTempOpenAtStartup(Boolean(status));
@@ -669,6 +688,7 @@ export default function App() {
         setIsHistoryOpen(false);
         setIsSettingsOpen(false);
         setIsMenuOpen(false);
+        setIsQuitConfirmOpen(false);
         return;
       }
 
@@ -704,6 +724,7 @@ export default function App() {
     return () => {
       unsubDock?.();
       unsubFocus?.();
+      unsubUpdate?.();
     };
   }, [
     clearHideTimer,
@@ -1099,6 +1120,10 @@ export default function App() {
 
       if (e.key === "Escape") {
         e.preventDefault();
+        if (isQuitConfirmOpen) {
+          setIsQuitConfirmOpen(false);
+          return;
+        }
         if (isHistoryOpen) {
           setIsHistoryOpen(false);
           return;
@@ -1164,6 +1189,7 @@ export default function App() {
     isExpanded,
     isHistoryOpen,
     isMenuOpen,
+    isQuitConfirmOpen,
     isSettingsOpen,
     openHistoryModal,
     openSettingsModal,
@@ -1318,9 +1344,12 @@ export default function App() {
       ? [
           {
             id: "quit",
-            title: "Quit TranSlay",
+            title: "Quit TranSlay...",
             icon: LogOut,
-            action: () => window.electron.closeApp()
+            action: () => {
+              setIsMenuOpen(false);
+              setIsQuitConfirmOpen(true);
+            }
           }
         ]
       : [])
@@ -1537,6 +1566,31 @@ export default function App() {
                 </div>
               </div>
             </header>
+
+            {/* Differential Delta Update Status Banner */}
+            {(updateState.status === "available" ||
+              updateState.status === "downloading" ||
+              updateState.status === "downloaded") && (
+              <div className="update-banner">
+                <span>
+                  {updateState.status === "available" &&
+                    `Update v${updateState.version} found, downloading...`}
+                  {updateState.status === "downloading" &&
+                    `Downloading update (${updateState.percent || 0}%)...`}
+                  {updateState.status === "downloaded" &&
+                    `TranSlay v${updateState.version} ready to install`}
+                </span>
+                {updateState.status === "downloaded" && (
+                  <button
+                    type="button"
+                    className="update-banner-action"
+                    onClick={() => window.electron?.installUpdate?.()}
+                  >
+                    Restart & Update
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Scrollable Translation Feed */}
             <main className="chat-feed">
@@ -2001,6 +2055,49 @@ export default function App() {
                               />
                               <span>Launch TranSlay on system startup</span>
                             </label>
+
+                            <div className="settings-section-card">
+                              <div className="settings-section-meta">
+                                <span className="settings-section-title">
+                                  TranSlay v{appVersion}
+                                </span>
+                                <span className="settings-section-sub">
+                                  {updateState.status === "checking" &&
+                                    "Checking for updates..."}
+                                  {updateState.status === "up-to-date" &&
+                                    "You are on the latest version"}
+                                  {updateState.status === "downloading" &&
+                                    `Downloading delta update (${updateState.percent || 0}%)...`}
+                                  {updateState.status === "downloaded" &&
+                                    `v${updateState.version} ready to install`}
+                                  {updateState.status === "dev-mode" &&
+                                    "Auto-update runs in packaged releases"}
+                                  {updateState.status === "error" &&
+                                    (updateState.message || "Update check failed")}
+                                  {(updateState.status === "idle" ||
+                                    updateState.status === "available") &&
+                                    "Automatic delta updates enabled"}
+                                </span>
+                              </div>
+                              {updateState.status === "downloaded" ? (
+                                <button
+                                  type="button"
+                                  className="btn-solid"
+                                  onClick={() => window.electron?.installUpdate?.()}
+                                >
+                                  Restart
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn-ghost"
+                                  disabled={updateState.status === "checking"}
+                                  onClick={() => window.electron?.checkForUpdates?.()}
+                                >
+                                  Check
+                                </button>
+                              )}
+                            </div>
                           </>
                         )}
                       </>
@@ -2064,17 +2161,37 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="modal-footer">
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={closeSettingsModal}
-                    >
-                      Cancel
-                    </button>
-                    <button type="submit" className="btn-solid">
-                      Save
-                    </button>
+                  <div
+                    className="modal-footer"
+                    style={
+                      isElectron ? { justifyContent: "space-between" } : undefined
+                    }
+                  >
+                    {isElectron && (
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        onClick={() => {
+                          closeSettingsModal();
+                          setIsQuitConfirmOpen(true);
+                        }}
+                      >
+                        <LogOut size={13} />
+                        <span>Quit</span>
+                      </button>
+                    )}
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={closeSettingsModal}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className="btn-solid">
+                        Save
+                      </button>
+                    </div>
                   </div>
                 </form>
               </div>
@@ -2137,6 +2254,54 @@ export default function App() {
                         No matching actions
                       </div>
                     )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Quit TranSlay Confirmation Modal */}
+            {isQuitConfirmOpen && (
+              <div
+                className="modal-overlay"
+                onClick={() => setIsQuitConfirmOpen(false)}
+              >
+                <div
+                  className="modal-card"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="modal-header">
+                    <h3>Quit TranSlay?</h3>
+                    <button
+                      type="button"
+                      className="header-icon-btn"
+                      onClick={() => setIsQuitConfirmOpen(false)}
+                      aria-label="Cancel quit"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                  <div className="quit-modal-body">
+                    Do you really want to close TranSlay? Closing from the
+                    taskbar keeps TranSlay running in the background; quitting
+                    stops the floating dock and global shortcut until you reopen
+                    the app.
+                  </div>
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => setIsQuitConfirmOpen(false)}
+                    >
+                      Keep Running
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      onClick={() => window.electron?.confirmCloseApp?.()}
+                    >
+                      <LogOut size={13} />
+                      <span>Quit TranSlay</span>
+                    </button>
                   </div>
                 </div>
               </div>
